@@ -7,7 +7,6 @@ require 'legion/cache/helper'
 require 'legion/crypt/helper'
 require 'legion/data/helper'
 require 'legion/json/helper'
-require 'legion/extensions/helpers/transport'
 require 'legion/transport'
 
 module Legion
