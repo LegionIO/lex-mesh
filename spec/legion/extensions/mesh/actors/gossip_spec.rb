@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
-# Stub the framework actor base class since legionio gem is not available in test
+require 'spec_helper'
+
 unless defined?(Legion::Extensions::Actors::Every)
   module Legion
     module Extensions
@@ -21,8 +22,8 @@ RSpec.describe Legion::Extensions::Mesh::Actor::Gossip do
     expect(described_class.new.time).to eq(15)
   end
 
-  it 'calls publish_gossip runner function' do
+  it 'declares publish_gossip through the Core runner function accessor' do
     instance = described_class.allocate
-    expect(instance.runner_function).to eq(:publish_gossip)
+    expect(instance.function).to eq(:publish_gossip)
   end
 end

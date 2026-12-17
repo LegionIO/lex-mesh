@@ -10,6 +10,10 @@ RSpec.describe Legion::Extensions::Mesh::Runners::Preferences do
 
   describe '#query_preferences' do
     context 'without transport' do
+      before do
+        hide_const('Legion::Transport::Connection') if defined?(Legion::Transport::Connection)
+      end
+
       it 'returns local_default profile' do
         result = runner.query_preferences(target_agent_id: 'agent-99')
         expect(result[:success]).to be true

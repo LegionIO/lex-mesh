@@ -11,7 +11,7 @@ module Legion
             Legion::Extensions::Mesh::Runners::Mesh
           end
 
-          def runner_function
+          def function
             :publish_gossip
           end
 

@@ -115,6 +115,8 @@ Legion::Extensions::Mesh::Runners::Preferences.query_preferences(
 |-------|----------|--------------|
 | `Heartbeat` | Every 10s | Broadcasts this agent's heartbeat to keep presence alive |
 | `SilenceWatchdog` | Every 15s | Marks agents as `:offline` when last heartbeat exceeds `MESH_SILENCE_TIMEOUT` (30s) |
+| `Gossip` | Every 15s | Publishes peer snapshots through Core Runner using its `function` accessor |
+| `GossipListener` | Subscription | Merges incoming peer snapshots |
 | `PreferenceListener` | Subscription | Dispatches incoming preference queries and responses |
 | `PendingExpiry` | Every 30s | Clears TTL-expired pending preference requests |
 

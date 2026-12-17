@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.4.9] - 2026-12-16
+
+### Fixed
+- Scheduled Gossip now declares `function`, the accessor consumed by Core's runner dispatch, so ticks invoke `publish_gossip` instead of passing a missing function (#9).
+
+### Added
+- Isolated regression coverage through real Core Every/Base/Runner dispatch and Mesh gossip publication, including the pre-fix declaration as a negative control.
+
 ## [0.4.8] - 2026-07-16
 
 ### Fixed
