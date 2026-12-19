@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/mesh/helpers/preference_profile'
+
 module Legion
   module Extensions
     module Mesh
@@ -14,11 +16,11 @@ module Legion
               "agent.#{@options[:target_agent_id]}.preferences"
             end
 
-            def message
+            def message(**)
               {
                 type:                'preference_response',
                 responding_agent_id: @options[:responding_agent_id],
-                profile:             @options[:profile] || {},
+                profile:             Legion::Extensions::Mesh::Helpers::PreferenceProfile.public_fields(profile: @options[:profile]),
                 responded_at:        Time.now.to_s
               }
             end

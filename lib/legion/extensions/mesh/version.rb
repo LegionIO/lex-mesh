@@ -3,7 +3,7 @@
 module Legion
   module Extensions
     module Mesh
-      VERSION = '0.4.9'
+      VERSION = '0.4.12'
     end
   end
 end

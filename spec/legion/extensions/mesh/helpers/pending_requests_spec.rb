@@ -9,7 +9,7 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::PendingRequests do
   describe '#register' do
     it 'stores a pending request' do
       tracker.register(correlation_id: 'abc', callback: ->(_r) {})
-      expect(tracker.pending?('abc')).to be true
+      expect(tracker.pending?(correlation_id: 'abc')).to be true
     end
 
     it 'increments pending_count' do
@@ -25,7 +25,7 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::PendingRequests do
       result = tracker.resolve(correlation_id: 'r1', result: { verbosity: :concise })
       expect(result).to be true
       expect(received).to eq({ verbosity: :concise })
-      expect(tracker.pending?('r1')).to be false
+      expect(tracker.pending?(correlation_id: 'r1')).to be false
     end
 
     it 'returns false for unknown correlation_id' do
@@ -41,7 +41,7 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::PendingRequests do
 
   describe '#pending?' do
     it 'returns false for unregistered id' do
-      expect(tracker.pending?('missing')).to be false
+      expect(tracker.pending?(correlation_id: 'missing')).to be false
     end
   end
 
@@ -60,13 +60,13 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::PendingRequests do
       entry[:registered_at] = Time.now - 10
       expired = tracker.expire
       expect(expired).to include('old')
-      expect(tracker.pending?('old')).to be false
+      expect(tracker.pending?(correlation_id: 'old')).to be false
     end
 
     it 'does not remove entries within TTL' do
       tracker.register(correlation_id: 'fresh', callback: nil, ttl: 60)
       tracker.expire
-      expect(tracker.pending?('fresh')).to be true
+      expect(tracker.pending?(correlation_id: 'fresh')).to be true
     end
 
     it 'returns array of expired correlation ids' do

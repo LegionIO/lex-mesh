@@ -1,37 +1,10 @@
 # frozen_string_literal: true
 
-# Stub the framework subscription base class
-unless defined?(Legion::Extensions::Actors::Subscription)
-  module Legion
-    module Extensions
-      module Actors
-        class Subscription # rubocop:disable Lint/EmptyClass
-        end
-      end
-    end
-  end
-
-  $LOADED_FEATURES << 'legion/extensions/actors/subscription'
-end
-
-# Stub transport queue base classes if not loaded
-unless defined?(Legion::Transport::Queues::Agent)
-  module Legion
-    module Transport
-      module Queues
-        class Agent # rubocop:disable Lint/EmptyClass
-        end
-      end
-    end
-  end
-end
-
-require 'legion/extensions/mesh/transport/queues/preference'
-require 'legion/extensions/mesh/runners/preferences'
+require 'spec_helper'
 require 'legion/extensions/mesh/actors/preference_listener'
 
 RSpec.describe Legion::Extensions::Mesh::Actor::PreferenceListener do
-  subject(:actor) { described_class.new }
+  subject(:actor) { described_class.allocate }
 
   describe '#runner_class' do
     it 'returns the Preferences runner module' do
