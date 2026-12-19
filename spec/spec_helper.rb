@@ -9,31 +9,7 @@ require 'legion/data/helper'
 require 'legion/json/helper'
 require 'legion/transport'
 
-module Legion
-  module Extensions
-    module Helpers
-      module Lex
-        include Legion::Logging::Helper
-        include Legion::Settings::Helper
-        include Legion::Cache::Helper
-        include Legion::Crypt::Helper
-        include Legion::Data::Helper
-        include Legion::JSON::Helper
-        include Legion::Transport::Helper
-      end
-    end
-
-    module Actors
-      class Every
-        include Helpers::Lex
-      end
-
-      class Once
-        include Helpers::Lex
-      end
-    end
-  end
-end
+require 'legion/extensions/core'
 
 Legion::Settings[:client] ||= {}
 Legion::Settings[:client][:name] = 'test-agent'

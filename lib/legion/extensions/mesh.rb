@@ -28,6 +28,13 @@ module Legion
   module Extensions
     module Mesh
       extend Legion::Extensions::Core if Legion::Extensions.const_defined? :Core, false
+
+      def self.default_settings(**)
+        {
+          client_name: nil,
+          gaia_router: { signing_key_id: nil, router_fingerprint: nil, worker_fingerprints: {} }
+        }
+      end
     end
   end
 end

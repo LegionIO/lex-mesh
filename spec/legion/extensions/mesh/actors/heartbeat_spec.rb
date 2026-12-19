@@ -1,22 +1,10 @@
 # frozen_string_literal: true
 
-# Stub the framework actor base class since legionio gem is not available in test
-module Legion
-  module Extensions
-    module Actors
-      class Every # rubocop:disable Lint/EmptyClass
-      end
-    end
-  end
-end
-
-# Intercept the require in the actor file so it doesn't fail
-$LOADED_FEATURES << 'legion/extensions/actors/every'
-
+require 'spec_helper'
 require 'legion/extensions/mesh/actors/heartbeat'
 
 RSpec.describe Legion::Extensions::Mesh::Actor::Heartbeat do
-  subject(:actor) { described_class.new }
+  subject(:actor) { described_class.allocate }
 
   describe '#runner_class' do
     it 'returns the Mesh runner module' do

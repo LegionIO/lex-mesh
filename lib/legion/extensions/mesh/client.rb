@@ -23,6 +23,10 @@ module Legion
           @mesh_registry = Helpers::Registry.new # rubocop:disable Legion/Singleton/UseInstance
         end
 
+        def segments(**)
+          [:mesh]
+        end
+
         private
 
         attr_reader :mesh_registry

@@ -45,7 +45,7 @@ RSpec.describe Legion::Extensions::Mesh::Runners::TaskRequest do
     it 'registers a pending request' do
       result = runner.request_task(from: 'requester', to: 'worker-1',
                                    task: 'review', payload: {}, timeout: 60)
-      expect(runner.send(:task_pending).pending?(result[:correlation_id])).to be true
+      expect(runner.send(:task_pending).pending?(correlation_id: result[:correlation_id])).to be true
     end
   end
 

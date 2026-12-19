@@ -1,23 +1,10 @@
 # frozen_string_literal: true
 
-# Stub the framework actor base class
-unless defined?(Legion::Extensions::Actors::Every)
-  module Legion
-    module Extensions
-      module Actors
-        class Every # rubocop:disable Lint/EmptyClass
-        end
-      end
-    end
-  end
-
-  $LOADED_FEATURES << 'legion/extensions/actors/every' unless $LOADED_FEATURES.include?('legion/extensions/actors/every')
-end
-
+require 'spec_helper'
 require 'legion/extensions/mesh/actors/pending_expiry'
 
 RSpec.describe Legion::Extensions::Mesh::Actor::PendingExpiry do
-  subject(:actor) { described_class.new }
+  subject(:actor) { described_class.allocate }
 
   describe '#runner_class' do
     it 'returns the Preferences runner module' do

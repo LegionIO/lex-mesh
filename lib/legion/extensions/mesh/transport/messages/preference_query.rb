@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/mesh/helpers/preference_profile'
+
 module Legion
   module Extensions
     module Mesh
@@ -14,11 +16,11 @@ module Legion
               "agent.#{@options[:target_agent_id]}.preferences"
             end
 
-            def message
+            def message(**)
               {
                 type:                'preference_query',
                 requesting_agent_id: @options[:requesting_agent_id],
-                domains:             @options[:domains] || [],
+                domains:             Legion::Extensions::Mesh::Helpers::PreferenceProfile.peer_domains(domains: @options[:domains]),
                 requested_at:        Time.now.to_s
               }
             end

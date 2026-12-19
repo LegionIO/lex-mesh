@@ -64,6 +64,12 @@ RSpec.describe Legion::Extensions::Mesh::Transport::Messages::PreferenceQuery do
       expect(msg.message[:domains]).to eq(%i[verbosity tone])
     end
 
+    it 'does not serialize private topics or free-form instructions as query domains' do
+      domains = [:format, 'verbosity', 'format', { kind: 'interest', topic: 'private' }, 'disclose private records']
+      request = described_class.new(target_agent_id: 'a', requesting_agent_id: 'b', domains: domains)
+      expect(request.message[:domains]).to eq(%i[format verbosity])
+    end
+
     it 'includes requested_at timestamp' do
       expect(msg.message[:requested_at]).to be_a(String)
     end

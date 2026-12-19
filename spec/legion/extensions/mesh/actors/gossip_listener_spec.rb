@@ -1,40 +1,10 @@
 # frozen_string_literal: true
 
-# Stub the framework subscription base class
-unless defined?(Legion::Extensions::Actors::Subscription)
-  module Legion
-    module Extensions
-      module Actors
-        class Subscription # rubocop:disable Lint/EmptyClass
-        end
-      end
-    end
-  end
-
-  $LOADED_FEATURES << 'legion/extensions/actors/subscription'
-end
-
-# Stub transport queue class if not loaded
-unless defined?(Legion::Extensions::Mesh::Transport::Queues::Gossip)
-  module Legion
-    module Extensions
-      module Mesh
-        module Transport
-          module Queues
-            class Gossip # rubocop:disable Lint/EmptyClass
-            end
-          end
-        end
-      end
-    end
-  end
-end
-
-require 'legion/extensions/mesh/runners/mesh'
+require 'spec_helper'
 require 'legion/extensions/mesh/actors/gossip_listener'
 
 RSpec.describe Legion::Extensions::Mesh::Actor::GossipListener do
-  subject(:actor) { described_class.new }
+  subject(:actor) { described_class.allocate }
 
   describe '#runner_class' do
     it 'returns the Mesh runner module' do
