@@ -3,6 +3,7 @@
 require 'digest/sha2'
 require 'legion/crypt'
 require 'legion/extensions/mesh/helpers/gaia_router'
+require 'legion/extensions/mesh/helpers/policy'
 require 'legion/extensions/mesh/transport/gaia_router_owner'
 
 module Legion
@@ -12,8 +13,6 @@ module Legion
         # The host owns the callback, retries and acknowledgement policy. It
         # constructs pooled subscriptions without consulting enabled? first.
         module GaiaSubscription
-          MAX_PENDING = 128
-
           def initialize(**)
             return unless enabled?
 
@@ -117,8 +116,10 @@ module Legion
             return false if role == :agent && payload[:worker_id] != session.worker_id
 
             key = Digest::SHA256.digest(json_dump(payload))
+            limit = Legion::Extensions::Mesh::Helpers::Policy.max_pending
+            # Never evict an outstanding single-use proof to make room.
             @lock.synchronize do
-              return false if @proofs.size >= MAX_PENDING || @proofs.key?(key)
+              return false if @proofs.size >= limit || @proofs.key?(key)
 
               @proofs[key] = sender
               key

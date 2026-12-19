@@ -5,6 +5,7 @@ require 'time'
 require 'legion/json'
 require 'legion/json/helper'
 require 'legion/logging'
+require 'legion/extensions/mesh/helpers/policy'
 
 module Legion
   module Extensions
@@ -147,9 +148,10 @@ module Legion
             def clear!(source: nil, **)
               reason = unavailable_reason(:retrieve_by_domain, :delete_trace)
               return { cleared: false, reason: reason } if reason
-              unless source.nil? || Legion::Extensions::Mesh::Helpers::PreferenceProfile::SOURCE_CONFIDENCE.fetch(source.to_s, 0).positive?
-                return { cleared: false, reason: :invalid_source }
-              end
+
+              # Erasure never depends on the deployment's scoring weights.
+              sources = Legion::Extensions::Mesh.default_settings[:preferences][:source_confidence]
+              return { cleared: false, reason: :invalid_source } unless source.nil? || sources.keys.map(&:to_s).include?(source.to_s)
 
               self.class.synchronize_write do
                 entries, failure = read
@@ -245,8 +247,9 @@ module Legion
             end
 
             def latest(options)
+              weights = Legion::Extensions::Mesh::Helpers::Policy.preferences[:source_confidence]
               options.max_by do |item|
-                [Legion::Extensions::Mesh::Helpers::PreferenceProfile::SOURCE_CONFIDENCE.fetch(item[:source]), item[:revision], item[:created_at], item[:id]]
+                [weights.fetch(item[:source]), item[:revision], item[:created_at], item[:id]]
               end
             end
 

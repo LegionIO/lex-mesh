@@ -148,6 +148,19 @@ RSpec.describe Legion::Extensions::Mesh::Runners::Preferences do
         expect(result[:correlation_id]).not_to be_empty
       end
 
+      it 'binds the query lifetime when the same client registers the request' do
+        start = Time.now
+        allow(Time).to receive(:now).and_return(start)
+        request = Legion::Settings.with_overlay({ extensions: { mesh: { preferences: { query_ttl: 2 } } } }) do
+          runner.query_preferences(target_agent_id: 'peer')
+        end
+        expect(request[:source]).to eq(:pending)
+        allow(Time).to receive(:now).and_return(start + 2)
+        result = runner.handle_preference_response(correlation_id: request[:correlation_id], responding_agent_id: 'peer', profile: { tone: :formal })
+        expect(result[:resolved]).to be(false)
+        expect(Legion::Extensions::Mesh::Helpers::PreferenceProfile.cached_mesh_profile(agent_id: 'peer')).to be_nil
+      end
+
       it 'registers a pending request' do
         result = runner.query_preferences(target_agent_id: 'agent-42')
         pending_req = runner.send(:pending_requests)
@@ -186,6 +199,13 @@ RSpec.describe Legion::Extensions::Mesh::Runners::Preferences do
 
       before do
         stub_const('Legion::Extensions::Agentic::Social::Trust::Runners::Trust', trust_runner)
+      end
+
+      it 'uses the configured trust threshold without trusting caller overrides' do
+        Legion::Settings.with_overlay({ extensions: { mesh: { preferences: { trust_threshold: 0.9 } } } }) do
+          result = runner.handle_preference_query(requesting_agent_id: 'trusted-agent', trust_threshold: 0.1)
+          expect(result).to include(success: false, reason: :insufficient_trust)
+        end
       end
 
       it 'propagates a frozen trust store through both query and trust checks' do

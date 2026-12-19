@@ -1,23 +1,31 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/mesh/helpers/policy'
+
 module Legion
   module Extensions
     module Mesh
       module Helpers
         class PendingRequests
-          def initialize(default_ttl: 5, **)
+          def initialize(default_ttl: nil, **)
             @default_ttl = default_ttl
             @requests = {}
             @mutex = Mutex.new
           end
 
           def register(correlation_id:, callback:, ttl: nil, responder_id: nil, **)
+            duration = ttl.nil? ? @default_ttl : ttl
+            duration = Legion::Extensions::Mesh::Helpers::Policy.preferences[:query_ttl] if duration.nil?
+            unless duration.is_a?(Numeric) && duration.real? && duration.finite? && !duration.negative?
+              raise ArgumentError, 'request ttl must be a finite nonnegative number'
+            end
+
             @mutex.synchronize do
               @requests[correlation_id] = {
                 callback:      callback,
                 responder_id:  responder_id.nil? ? nil : responder_id.to_s.dup.freeze,
                 registered_at: Time.now,
-                ttl:           ttl || @default_ttl
+                ttl:           duration
               }
             end
           end

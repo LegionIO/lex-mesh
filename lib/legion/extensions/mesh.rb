@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/mesh/version'
+require 'legion/extensions/mesh/settings'
 require 'legion/extensions/mesh/helpers/topology'
 require 'legion/extensions/mesh/helpers/registry'
 require 'legion/extensions/mesh/helpers/preference_profile'
@@ -28,13 +29,6 @@ module Legion
   module Extensions
     module Mesh
       extend Legion::Extensions::Core if Legion::Extensions.const_defined? :Core, false
-
-      def self.default_settings(**)
-        {
-          client_name: nil,
-          gaia_router: { signing_key_id: nil, router_fingerprint: nil, worker_fingerprints: {} }
-        }
-      end
     end
   end
 end

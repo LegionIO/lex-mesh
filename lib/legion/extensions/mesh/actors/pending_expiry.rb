@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/mesh/helpers/policy'
+
 module Legion
   module Extensions
     module Mesh
@@ -13,8 +15,8 @@ module Legion
             'expire_pending_requests'
           end
 
-          def time
-            30
+          def time(**)
+            Legion::Extensions::Mesh::Helpers::Policy.interval(actor: :pending_expiry)
           end
 
           def use_runner?

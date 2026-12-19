@@ -324,7 +324,7 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::PreferenceProfile do
       allow(described_class).to receive(:local_cache_set) { |key, fields| storage[key] = fields }
       allow(described_class).to receive(:local_cache_get) { |key| storage.fetch(key) }
       allow(described_class).to receive(:local_cache_delete) { |key| storage.delete(key) }
-      limit = Legion::Extensions::Mesh::Helpers::PreferenceProfile::MAX_TRACKED_OWNERS
+      limit = Legion::Extensions::Mesh.default_settings[:preferences][:max_tracked_owners]
       (limit + 1).times do |index|
         peer = "peer-#{index}"
         described_class.store_mesh_profile(agent_id: peer, source_agent_id: peer, profile: { format: :plain })
@@ -421,6 +421,18 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::PreferenceProfile do
       expect(described_class.resolve(owner_id: 'user1')[:verbosity]).to eq(:detailed)
     end
 
+    it 'does not let an evicted counter replay an event as a different preference' do
+      signal = cli_signal.merge(preference: preference, observed_exchange_id: 'seen')
+      expect(described_class.update_from_observation(owner_id: 'reader', signals: signal)).to include(updated: true)
+      Legion::Settings.with_overlay({ extensions: { mesh: { preferences: { max_tracked_owners: 1 } } } }) do
+        described_class.update_from_observation(owner_id: 'someone-else', signals: cli_signal)
+        altered = signal.merge(preference: { domain: 'tone', value: 'casual', source: 'explicit' })
+        expect(described_class.update_from_observation(owner_id: 'reader', signals: altered)).to include(updated: false, reason: :duplicate)
+        expect(memory.traces.size).to eq(1)
+        expect(described_class.resolve(owner_id: 'reader')).to include(verbosity: :detailed, tone: :professional)
+      end
+    end
+
     it 'does not accept another owner, another agent, a service, or untyped evidence' do
       signal = cli_signal.merge(preference: preference)
       [{ identity: 'other' }, { agent_id: 'other' }, { source_type: :service },
@@ -434,17 +446,18 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::PreferenceProfile do
     end
 
     it 'bounds recent exchange and owner bookkeeping without retaining message bodies' do
-      (Legion::Extensions::Mesh::Helpers::PreferenceProfile::MAX_TRACKED_OWNERS + 1).times do |index|
+      (Legion::Extensions::Mesh.default_settings[:preferences][:max_tracked_owners] + 1).times do |index|
         described_class.update_from_observation(owner_id: "person-#{index}", signals: cli_signal)
       end
-      expect(described_class.observation_counts.size).to eq(Legion::Extensions::Mesh::Helpers::PreferenceProfile::MAX_TRACKED_OWNERS)
+      expect(described_class.observation_counts.size).to eq(Legion::Extensions::Mesh.default_settings[:preferences][:max_tracked_owners])
       expect(described_class.observation_counts).not_to have_key('person-0')
-      (Legion::Extensions::Mesh::Helpers::PreferenceProfile::MAX_RECENT_EVENTS + 2).times do |index|
+      (Legion::Extensions::Mesh.default_settings[:preferences][:max_recent_events] + 2).times do |index|
         described_class.update_from_observation(owner_id: 'user1', signals: { observed_exchange_id: index, content: 'raw text' })
       end
-      entry = described_class.instance_variable_get(:@observations).fetch(%w[agent-a user1])
-      expect(entry[:seen].size).to eq(Legion::Extensions::Mesh::Helpers::PreferenceProfile::MAX_RECENT_EVENTS)
-      expect(entry.to_s).not_to include('raw text')
+      windows = described_class.instance_variable_get(:@event_windows)
+      expect(windows.size).to eq(1)
+      expect(windows.values.first.size).to eq(Legion::Extensions::Mesh.default_settings[:preferences][:max_recent_events])
+      expect(windows.to_s).not_to include('raw text', 'user1', 'agent-a')
     end
   end
 
@@ -455,6 +468,19 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::PreferenceProfile do
 
     def current(**)
       described_class.effective_preferences(owner_id: 'user1', **)
+    end
+
+    it 'ranks the same stored history with the configured weights while keeping explicit choices authoritative' do
+      save(value: 'verbose', source: 'llm_inference')
+      save(value: 'concise', source: 'preference_learning')
+      expect(current.first[:value]).to eq('concise')
+      policy = { source_confidence: { llm_inference: 0.95 } }
+      Legion::Settings.with_overlay({ extensions: { mesh: { preferences: policy } } }) do
+        expect(current.first[:value]).to eq('verbose')
+        save(value: 'normal', source: 'explicit')
+        expect(current.first[:value]).to eq('normal')
+      end
+      expect(current.first[:value]).to eq('normal')
     end
 
     it 'normalizes typed values without consulting memory or admitting instructions' do
@@ -699,19 +725,19 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::PreferenceProfile do
     end
   end
 
-  describe 'SOURCE_CONFIDENCE' do
+  describe 'source confidence settings' do
     it 'includes observation source' do
-      expect(Legion::Extensions::Mesh::Helpers::PreferenceProfile::SOURCE_CONFIDENCE).to have_key('observation')
-      expect(Legion::Extensions::Mesh::Helpers::PreferenceProfile::SOURCE_CONFIDENCE['observation']).to eq(0.55)
+      expect(Legion::Extensions::Mesh::Helpers::Policy.preferences[:source_confidence]).to have_key('observation')
+      expect(Legion::Extensions::Mesh::Helpers::Policy.preferences[:source_confidence]['observation']).to eq(0.55)
     end
 
     it 'includes llm_inference source' do
-      expect(Legion::Extensions::Mesh::Helpers::PreferenceProfile::SOURCE_CONFIDENCE).to have_key('llm_inference')
-      expect(Legion::Extensions::Mesh::Helpers::PreferenceProfile::SOURCE_CONFIDENCE['llm_inference']).to eq(0.65)
+      expect(Legion::Extensions::Mesh::Helpers::Policy.preferences[:source_confidence]).to have_key('llm_inference')
+      expect(Legion::Extensions::Mesh::Helpers::Policy.preferences[:source_confidence]['llm_inference']).to eq(0.65)
     end
 
     it 'maintains descending confidence order for all sources' do
-      conf = Legion::Extensions::Mesh::Helpers::PreferenceProfile::SOURCE_CONFIDENCE
+      conf = Legion::Extensions::Mesh::Helpers::Policy.preferences[:source_confidence]
       expect(conf['explicit']).to be > conf['preference_learning']
       expect(conf['preference_learning']).to be > conf['llm_inference']
       expect(conf['llm_inference']).to be > conf['observation']

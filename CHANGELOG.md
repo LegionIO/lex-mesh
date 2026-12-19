@@ -5,6 +5,9 @@
 ## [0.4.12] - 2026-12-18
 
 ### Added
+- Configure preference defaults, source weights, trust, peer query and cache lifetimes, index sizes, Lite delivery capacity and actor intervals under `extensions.mesh`. Standalone and hosted reads merge partial settings using `legion-settings` 1.4.5 or later.
+- Keep outstanding requests, delivery proofs and scoped event replay checks valid across changes in capacity. Increasing cache lifetimes cannot revive expired replies.
+- Document the explicit `extensions.mesh.client_name` setting needed for peer queries with LegionIO 1.9.52.
 - Mesh now owns GAIA's `agent.<worker_id>` and `gaia.outbound` frame subscriptions. The host activates one receiver per attached role and cancels it during shutdown or reload.
 - Private handoff runners verify the active session, destination and worker. They do not create tasks, start chains or expose HTTP or MCP operations.
 - Broker traffic now requires separate Vault-backed Ed25519 signing identities, pinned public-key fingerprints and authenticated cluster encryption. Upgrade both endpoints together. Lite remains process-local.

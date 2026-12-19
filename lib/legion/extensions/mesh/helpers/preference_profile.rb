@@ -5,7 +5,9 @@ require 'digest/sha2'
 require 'securerandom'
 require 'legion/cache'
 require 'legion/json'
+require 'legion/json/helper'
 require 'legion/logging'
+require 'legion/extensions/mesh/helpers/policy'
 require 'legion/extensions/mesh/helpers/preference_profile/history'
 require 'legion/extensions/mesh/helpers/preference_profile/turn'
 
@@ -14,27 +16,11 @@ module Legion
     module Mesh
       module Helpers
         module PreferenceProfile
-          DEFAULTS = {
-            verbosity:       :normal,
-            tone:            :professional,
-            format:          :structured,
-            technical_depth: :moderate
-          }.freeze
-
           VALID_VALUES = {
             'verbosity'       => %i[terse concise normal detailed verbose].freeze,
             'tone'            => %i[casual conversational professional formal].freeze,
             'format'          => %i[plain structured markdown].freeze,
             'technical_depth' => %i[high_level moderate deep implementation].freeze
-          }.freeze
-
-          SOURCE_CONFIDENCE = {
-            'explicit'            => 1.0,
-            'preference_learning' => 0.75,
-            'llm_inference'       => 0.65,
-            'observation'         => 0.55,
-            'personality'         => 0.4,
-            'defaults'            => 0.0
           }.freeze
 
           INSTRUCTION_MAP = {
@@ -64,18 +50,17 @@ module Legion
             }.freeze
           }.freeze
 
-          MESH_CACHE_TTL = 3600
           PEER_FIELDS = %w[verbosity tone format technical_depth personality custom sources resolved_at].freeze
           INDIRECT = %i[quoted forwarded attachment document generated incognito internal replay replayed tool_call_id tool_result
                         instructions system_prompt partner_context_items].freeze
-          MAX_TRACKED_OWNERS = 512
-          MAX_RECENT_EVENTS = 64
           @state_lock = Mutex.new
           @observations = Concurrent::Hash.new
+          @event_windows = Concurrent::Hash.new
           @peer_responses = Concurrent::Hash.new
 
           class << self
             include Legion::Cache::Helper
+            include Legion::JSON::Helper
 
             # Parsing and storage errors may carry private documents and nested causes.
             # Keep only the error category and the local rescue site for logging.
@@ -101,13 +86,15 @@ module Legion
               value = value.to_s.strip.downcase
               source = source.to_s
               return unless VALID_VALUES[domain]&.any? { |item| item.to_s == value }
-              return unless SOURCE_CONFIDENCE.key?(source) && source != 'defaults'
 
-              { domain: domain, value: value, source: source, confidence: SOURCE_CONFIDENCE.fetch(source) }
+              weights = Legion::Extensions::Mesh::Helpers::Policy.preferences[:source_confidence]
+              return unless weights.key?(source) && source != 'defaults'
+
+              { domain: domain, value: value, source: source, confidence: weights.fetch(source) }
             end
 
             def default_profile(**)
-              DEFAULTS.merge(personality: nil, custom: {}, sources: [:defaults], resolved_at: Time.now)
+              style_defaults.merge(personality: nil, custom: {}, sources: [:defaults], resolved_at: Time.now)
             end
 
             # The host has already restricted these inputs to the current human,
@@ -123,25 +110,7 @@ module Legion
               profile = default_profile.merge(personality: personality, private: true)
               stored = effective_preferences(owner_id: owner_id, agent_id: agent_id, runner: runner)
               winners = stored.to_h { |item| [item[:domain], item] }
-
-              Array(overrides).each do |override|
-                next unless override.is_a?(Hash) && matches_owner?(override, owner_id.to_s, agent_id)
-                next if override[:revoked] || override[:status].to_s == 'revoked'
-
-                if override[:domain].to_s.match?(/\Acustom:[a-z0-9_-]{1,64}\z/) && override[:source].to_s == 'explicit'
-                  profile[:custom][override[:domain].to_s.delete_prefix('custom:')] = override[:value].to_s
-                  profile[:sources] << :explicit
-                  next
-                end
-
-                item = normalize_preference(domain: override[:domain], value: override[:value], source: override[:source])
-                next unless item
-
-                current = winners[item[:domain]]
-                next if current && SOURCE_CONFIDENCE.fetch(current[:source]) > item[:confidence]
-
-                winners[item[:domain]] = item
-              end
+              apply_overrides!(profile: profile, winners: winners, overrides: overrides, owner_id: owner_id, agent_id: agent_id)
 
               winners.each_value do |item|
                 domain = item[:domain].to_sym
@@ -185,23 +154,27 @@ module Legion
               owner_id = identity.to_s
               agent_id = local_agent_id(agent_id)
               result = clear_preferences!(owner_id: owner_id, agent_id: agent_id, runner: runner)
-              @state_lock.synchronize { @observations.delete([agent_id, owner_id]) }
+              @state_lock.synchronize do
+                @observations.delete([agent_id, owner_id])
+                @event_windows.delete(event_scope(agent_id, owner_id))
+              end
               clear_mesh_cache!(agent_id: owner_id)
               { erased: result[:cleared], identity: owner_id, traces_deleted: result[:count] || 0, reason: result[:reason] }.compact
             end
 
             def preference_instructions(profile:, **)
+              defaults = style_defaults
               explicit = Array(profile[:explicit_domains])
               lines = INSTRUCTION_MAP.filter_map do |domain, value_map|
                 current = profile[domain]
-                value_map[current] if current != DEFAULTS[domain] || explicit.include?(domain)
+                value_map[current] if current != defaults[domain] || explicit.include?(domain)
               end
 
               lines.join(' ') unless lines.empty?
             end
 
             def local_cache_default_ttl(**)
-              MESH_CACHE_TTL
+              Legion::Extensions::Mesh::Helpers::Policy.preferences[:cache_ttl]
             end
 
             # Only public, validated replies enter the local tier. The bounded
@@ -212,13 +185,14 @@ module Legion
               return { stored: false, reason: :invalid_profile } unless peer_profile?(profile: profile)
 
               fields = public_fields(profile: profile)
+              policy = Legion::Extensions::Mesh::Helpers::Policy.preferences
               @state_lock.synchronize do
                 discard_reply(@peer_responses, key)
-                discard_reply(@peer_responses, @peer_responses.each_key.first) if @peer_responses.size >= MAX_TRACKED_OWNERS
+                trim_replies(@peer_responses, policy[:max_tracked_owners] - 1)
 
                 reference = ":peer:#{SecureRandom.uuid}"
-                entry = { received_at: Time.now }
-                if local_cache_connected? && local_cache_set(reference, fields)
+                entry = { received_at: Time.now, ttl: [policy[:cache_ttl], policy[:lookup_ttl]].min }
+                if local_cache_connected? && local_cache_set(reference, fields, ttl: policy[:cache_ttl])
                   entry[:reference] = reference
                 else
                   entry[:profile] = fields
@@ -228,13 +202,17 @@ module Legion
               { stored: true, agent_id: key, origin: :mesh_transfer }
             end
 
-            def cached_mesh_profile(agent_id:, ttl: MESH_CACHE_TTL, **)
+            def cached_mesh_profile(agent_id:, ttl: nil, **)
               key = agent_id.to_s
+              policy = Legion::Extensions::Mesh::Helpers::Policy.preferences
               @state_lock.synchronize do
+                trim_replies(@peer_responses, policy[:max_tracked_owners])
                 entry = @peer_responses[key]
                 next unless entry
 
-                if Time.now - entry[:received_at] >= ttl
+                # A longer policy after reload must never revive an old response.
+                age_limit = [entry[:ttl], policy[:lookup_ttl], policy[:cache_ttl], ttl].compact.min
+                if Time.now - entry[:received_at] >= age_limit
                   discard_reply(@peer_responses, key)
                   next
                 end
@@ -255,7 +233,7 @@ module Legion
 
             alias clear_mesh_cache clear_mesh_cache!
 
-            def for_agent(agent_id:, ttl: MESH_CACHE_TTL, **)
+            def for_agent(agent_id:, ttl: nil, **)
               cached = cached_mesh_profile(agent_id: agent_id, ttl: ttl)
               { source: cached ? :mesh_cache : :local, agent_id: agent_id, profile: cached || default_profile,
                 compatibility: compute_compatibility(profile: cached) }
@@ -276,7 +254,8 @@ module Legion
               return [] unless domains.is_a?(Array)
 
               allowed = VALID_VALUES.keys + ['personality']
-              domains.first(16).filter_map do |domain|
+              limit = Legion::Extensions::Mesh::Helpers::Policy.preferences[:max_query_domains]
+              domains.first(limit).filter_map do |domain|
                 next unless domain.is_a?(String) || domain.is_a?(Symbol)
 
                 domain.to_sym if allowed.include?(domain.to_s)
@@ -332,18 +311,21 @@ module Legion
               new_event = count_observation(agent_id, identity, evidence_id)
               preference = signals[:preference]
               return { updated: new_event } if preference.nil?
+              return { updated: false, reason: :duplicate } unless new_event
               return { updated: false, reason: :invalid_scope } unless preference.is_a?(Hash) && owner_default?(preference, identity, agent_id)
 
               result = store_preference(owner_id: identity, agent_id: agent_id, runner: runner, evidence_id: evidence_id,
                                         domain: preference[:domain], value: preference[:value], source: preference[:source])
-              result.merge(updated: new_event && result[:stored])
+              result.merge(updated: result[:stored])
             end
 
             def observation_counts(agent_id: nil, **)
               agent_id = local_agent_id(agent_id)
+              limit = Legion::Extensions::Mesh::Helpers::Policy.preferences[:max_tracked_owners]
               @state_lock.synchronize do
-                @observations.each_with_object({}) do |((agent, owner), entry), counts|
-                  counts[owner.dup] = entry[:count] if agent == agent_id
+                (@observations.size - limit).times { @observations.shift }
+                @observations.each_with_object({}) do |((agent, owner), count), counts|
+                  counts[owner.dup] = count if agent == agent_id
                 end
               end
             end
@@ -353,7 +335,10 @@ module Legion
             end
 
             def clear_observations!(**)
-              @state_lock.synchronize { @observations.clear }
+              @state_lock.synchronize do
+                @observations.clear
+                @event_windows.clear
+              end
               nil
             end
 
@@ -386,25 +371,87 @@ module Legion
 
             private
 
+            def apply_overrides!(profile:, winners:, overrides:, owner_id:, agent_id:)
+              weights = Legion::Extensions::Mesh::Helpers::Policy.preferences[:source_confidence]
+
+              Array(overrides).each do |override|
+                next unless override.is_a?(Hash) && matches_owner?(override, owner_id.to_s, agent_id)
+                next if override[:revoked] || override[:status].to_s == 'revoked'
+
+                if override[:domain].to_s.match?(/\Acustom:[a-z0-9_-]{1,64}\z/) && override[:source].to_s == 'explicit'
+                  profile[:custom][override[:domain].to_s.delete_prefix('custom:')] = override[:value].to_s
+                  profile[:sources] << :explicit
+                  next
+                end
+
+                item = normalize_preference(domain: override[:domain], value: override[:value], source: override[:source])
+                next unless item
+
+                current = winners[item[:domain]]
+                next if current && weights.fetch(current[:source]) > weights.fetch(item[:source])
+
+                winners[item[:domain]] = item
+              end
+            end
+
+            def style_defaults
+              configured = Legion::Extensions::Mesh::Helpers::Policy.preferences[:defaults]
+              raise ArgumentError, 'preferences.defaults contains an invalid domain' unless (configured.keys - VALID_VALUES.keys.map(&:to_sym)).empty?
+
+              VALID_VALUES.to_h do |domain, allowed|
+                selected = configured[domain.to_sym]
+                value = allowed.find { |candidate| candidate.to_s == selected.to_s }
+                raise ArgumentError, "invalid preferences.defaults.#{domain}" unless value
+
+                [domain.to_sym, value]
+              end
+            end
+
+            def trim_replies(replies, limit)
+              (replies.size - limit).times { discard_reply(replies, replies.each_key.first) }
+            end
+
             def discard_reply(replies, key)
               entry = replies.delete(key)
               local_cache_delete(entry[:reference]) if entry && entry[:reference] && local_cache_connected?
             end
 
             def count_observation(agent_id, owner_id, evidence_id)
+              policy = Legion::Extensions::Mesh::Helpers::Policy.preferences
               fingerprint = Digest::SHA256.hexdigest(evidence_id.to_s) unless evidence_id.to_s.strip.empty?
               key = [agent_id.dup, owner_id.dup]
               @state_lock.synchronize do
-                entry = @observations.delete(key) || { count: 0, seen: {} }
-                @observations.shift if @observations.size >= MAX_TRACKED_OWNERS
-                @observations[key] = entry
-                next false if fingerprint && entry[:seen].key?(fingerprint)
+                if fingerprint
+                  scope = event_scope(agent_id, owner_id)
+                  next false unless remember_event(@event_windows, scope, fingerprint, policy[:max_recent_events])
+                end
 
-                entry[:count] += 1
-                entry[:seen][fingerprint] = true if fingerprint
-                entry[:seen].shift if entry[:seen].size > MAX_RECENT_EVENTS
+                count = @observations.delete(key).to_i
+                (@observations.size - policy[:max_tracked_owners] + 1).times { @observations.shift }
+                @observations[key] = count + 1
                 true
               end
+            end
+
+            def event_scope(agent_id, owner_id)
+              Digest::SHA256.hexdigest(json_dump([agent_id, owner_id]))
+            end
+
+            # Counters can shrink immediately. Only opaque fingerprints remain
+            # for the original replay window, even if its owner counter leaves.
+            def remember_event(windows, scope, fingerprint, window)
+              seen = windows[scope]
+              return false if seen&.key?(fingerprint)
+
+              windows.delete(scope)
+              ceiling = Legion::Extensions::Mesh::PREFERENCE_LIMITS[:max_tracked_owners]
+              windows.shift if windows.size >= ceiling
+              seen ||= {}
+              seen.transform_values! { |remaining| remaining - 1 }
+              seen.delete_if { |_event, remaining| remaining.zero? }
+              seen[fingerprint] = window
+              windows[scope] = seen
+              true
             end
 
             def matches_owner?(record, owner_id, agent_id)

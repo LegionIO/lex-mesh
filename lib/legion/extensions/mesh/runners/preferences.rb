@@ -4,6 +4,7 @@ require 'securerandom'
 require 'legion/settings/helper'
 require 'legion/transport'
 require 'legion/extensions/mesh/helpers/pending_requests'
+require 'legion/extensions/mesh/helpers/policy'
 require 'legion/extensions/mesh/helpers/preference_profile'
 require 'legion/extensions/mesh/transport/messages/preference_query'
 require 'legion/extensions/mesh/transport/messages/preference_response'
@@ -18,7 +19,7 @@ module Legion
           include Legion::Extensions::Helpers::Lex if Legion::Extensions.const_defined?(:Helpers, false) &&
                                                       Legion::Extensions::Helpers.const_defined?(:Lex, false)
 
-          def query_preferences(target_agent_id:, domains: nil, callback: nil, ttl: 5, **)
+          def query_preferences(target_agent_id:, domains: nil, callback: nil, ttl: nil, **)
             default_profile = Legion::Extensions::Mesh::Helpers::PreferenceProfile.default_profile
 
             client_name = settings[:client_name]
@@ -155,7 +156,8 @@ module Legion
             return :allowed unless result[:found] # rubocop:disable Legion/Extension/RunnerReturnHash
 
             composite = result.dig(:trust, :composite) || 0.0
-            composite >= Legion::Extensions::Mesh::Helpers::Topology::TRUST_CONSIDER_THRESHOLD ? :allowed : :denied
+            threshold = Legion::Extensions::Mesh::Helpers::Policy.preferences[:trust_threshold]
+            composite >= threshold ? :allowed : :denied
           rescue IOError, SystemCallError, RuntimeError => e
             raise if e.is_a?(FrozenError)
 

@@ -107,12 +107,14 @@ require 'legion/extensions/mesh/client'
 
 client = Legion::Extensions::Mesh::Client.new
 reply = client.query_preferences(target_agent_id: "agent-42")
-reply[:source] # => :pending with connected transport, :local_default when offline
+reply[:source] # => :pending for a configured peer query, :local_default when unavailable
 ```
 
-The host supplies the active queue identity as `extensions.mesh.client_name` at startup and on identity changes.
-The runner uses this value for requests and replies. A standalone client without that identity or a connected
-transport returns the public defaults and sends no peer messages.
+On **LegionIO 1.9.52**, configure `extensions.mesh.client_name` to match the active
+`client.name` before loading Mesh. Update the setting if the queue identity changes.
+Hosts that synchronize both settings can supply the value automatically. Without
+a configured identity and connected transport, Mesh returns the public defaults
+and sends no preference query. A pending request still needs a matching peer reply.
 
 ### Local communication preferences
 
@@ -143,6 +145,54 @@ Mesh refuses private reads and writes on those hosts and still permits scoped er
 `Legion::Extensions::Mesh::Helpers::PreferenceProfile.for_turn(seeds:, entries:, recall:, owner_id: nil)` works on data already scoped by the host to one person, agent, project and task. Pass prior local preferences as `seeds`, then human changes and withdrawals in order of increasing specificity as `entries`. A temporary exception changes only this result. The method performs no storage or network operations.
 
 The result contains `preferences` by domain and the remaining `recall` data. Evidence joins a typed setting only through a shared source or explicit fact reference in that domain. A matching topic alone carries no authority. Unrelated free text stays in the data channel. Private records and profiles with learned sources cannot enter the peer cache.
+
+## Deployment settings
+
+Configure Mesh under `extensions.mesh`. A standalone client and a hosted runner
+both use `Legion::Extensions::Mesh.default_settings` for omitted values. For example,
+this partial configuration shortens peer lookups while retaining the other defaults.
+
+```json
+{
+  "extensions": {
+    "mesh": {
+      "client_name": "worker-a",
+      "preferences": {
+        "lookup_ttl": 300,
+        "defaults": { "tone": "formal" },
+        "source_confidence": { "observation": 0.5 }
+      },
+      "intervals": { "pending_expiry": 10 },
+      "gaia_router": { "max_pending": 32 }
+    }
+  }
+}
+```
+
+| Key below `extensions.mesh` | Default | Behavior |
+|---|---|---|
+| `preferences.query_ttl` | 5 seconds | A pending request keeps its deadline from registration. An explicit `ttl:` applies to that request. |
+| `preferences.cache_ttl` | 3,600 seconds | Limits storage of a sanitized peer response in the local cache or in memory. |
+| `preferences.lookup_ttl` | 3,600 seconds | Limits the age of a usable response. The shorter of the storage and lookup lifetimes wins. A later increase cannot revive an expired response. |
+| `preferences.max_tracked_owners` | 512 | Bounds each of the contact-counter and validated peer-response indexes. Valid range is 1–512. |
+| `preferences.max_recent_events` | 64 | Protects an event against replay over the next 1–64 distinct events in its agent and owner scope. |
+| `preferences.max_query_domains` | 16 | Inspects the first 1–16 requested domains before filtering them through the public field list. |
+| `preferences.trust_threshold` | 0.3 | Minimum score for a known requester when the optional trust provider is available. |
+| `gaia_router.max_pending` | 128 | Allows 1–128 outstanding single-use proofs per Lite receiver. A lower limit defers new admissions until slots are free. |
+| `intervals.heartbeat`, `intervals.gossip`, `intervals.pending_expiry`, `intervals.silence_watchdog` | 10, 15, 30, 15 seconds | The host reads each interval when it creates the timer. Restart the actors to apply a new interval. |
+
+Durations and capacities in settings use positive whole numbers. A score must be
+finite, greater than zero and at most one. Invalid policy raises `ArgumentError`.
+A shorter event window applies to new admissions. Mesh retains only bounded
+fingerprints for earlier replay checks, including after a counter is evicted.
+Erasure clears the corresponding owner's fingerprints.
+
+`preferences.defaults` is public. Its four typed values default to `verbosity: normal`,
+`tone: professional`, `format: structured` and `technical_depth: moderate`. Private
+overrides and free text cannot become peer defaults. The default
+`preferences.source_confidence` weights are `explicit: 1.0`, `preference_learning: 0.75`,
+`llm_inference: 0.65`, `observation: 0.55` and `personality: 0.4`. Explicit choices
+must outrank every inferred source. The defaults marker has no evidentiary weight.
 
 ## GAIA frame routing
 
@@ -205,7 +255,7 @@ Revoking a session prevents stale callbacks from reaching its replacement.
 
 ## Actors
 
-| Actor | Interval | What It Does |
+| Actor | Default interval | What It Does |
 |-------|----------|--------------|
 | `Heartbeat` | Every 10s | Broadcasts this agent's heartbeat to keep presence alive |
 | `SilenceWatchdog` | Every 15s | Marks agents as `:offline` when last heartbeat exceeds `MESH_SILENCE_TIMEOUT` (30s) |

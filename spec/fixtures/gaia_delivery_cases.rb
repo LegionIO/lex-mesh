@@ -85,11 +85,36 @@ module MeshDeliveryCases
       end
     end
 
+    def check_pending_limit(router:, input:)
+      listener = Legion::Extensions::Mesh::Helpers::GaiaRouter.listener(role: :agent)
+      frames = %w[first second third].map do |id|
+        Legion::Extensions::Mesh::Transport::Messages::GaiaInboundReceive.new(frame: input.merge(id: id))
+      end
+      first = listener.authorize_local(message: frames[0], sender: router)
+      second = listener.authorize_local(message: frames[1], sender: router)
+      raise 'missing proof' unless first && second
+
+      Legion::Settings.with_overlay({ extensions: { mesh: { gaia_router: { max_pending: 1 } } } }) do
+        raise 'pending limit ignored' if listener.authorize_local(message: frames[2], sender: router)
+
+        listener.revoke_local(proof: second)
+        raise 'outstanding proof was evicted' if listener.authorize_local(message: frames[2], sender: router)
+
+        listener.revoke_local(proof: first)
+        third = listener.authorize_local(message: frames[2], sender: router)
+        raise 'slot not released' unless third
+
+        listener.revoke_local(proof: third)
+      end
+    end
+
     def check_delivery(agent:, router:, receiver:)
       input = { id: 'message-1', worker_id: 'worker-a', route_token: '0' * 64, channel_id: :cli, principal_id: 'user-1',
                 received_at: '2026-12-18T17:00:00Z', routed_at: '2026-12-18T17:00:04Z', content: 'sample' }
       output = { id: 'output-1', worker_id: 'worker-a', route_token: '0' * 64, channel_id: :cli, in_reply_to: 'message-1',
                  metadata: { identity: 'user-1' }, content: 'reply' }
+
+      check_pending_limit(router: router, input: input)
 
       # A structurally valid raw publication, even on the correct route, carries no
       # local delivery capability. A replay after the real handoff is also refused.

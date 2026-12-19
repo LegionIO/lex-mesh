@@ -133,7 +133,7 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::PreferenceProfile do
 
     it 'keeps the public defaults compatible with a JSON round trip' do
       data = Legion::JSON.load(Legion::JSON.dump(described_class.default_profile))
-      expect(described_class.public_fields(profile: data)).to eq(Legion::Extensions::Mesh::Helpers::PreferenceProfile::DEFAULTS)
+      expect(described_class.public_fields(profile: data)).to eq(Legion::Extensions::Mesh.default_settings[:preferences][:defaults])
     end
 
     it 'does not publish a private local profile even when it has only defaults and personality traits' do
