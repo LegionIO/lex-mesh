@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require 'legion/extensions/actors/subscription'
 require 'legion/extensions/mesh/transport/gaia_subscription'
 
 module Legion

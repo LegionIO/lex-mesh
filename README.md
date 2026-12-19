@@ -216,11 +216,31 @@ Revoking a session prevents stale callbacks from reaching its replacement.
 
 ## Development
 
+The standalone suite uses the real Legion transport, settings and cryptography
+gems. Test doubles provide the host actor lifecycle and definition DSL. The
+LegionIO host loads the actor bases and definition DSL before discovering
+Mesh components in production.
+
 ```bash
 bundle install
-bundle exec rspec
+mkdir -p tmp
+bundle exec rspec --format json --out tmp/rspec_results.json --format progress --out tmp/rspec_progress.txt
 bundle exec rubocop
 ```
+
+### Optional host integration check
+
+In an application bundle that already includes LegionIO and this version of
+Mesh, run the following from the Mesh checkout with that bundle active.
+
+```bash
+LEGION_MODE=lite LEGION_DNS_BOOTSTRAP=false bundle exec ruby spec/fixtures/gaia_delivery.rb
+```
+
+The hosted check uses the real extension loader and subscription pool. It
+checks literal actor registration and private route exclusion, then runs the
+same delivery, replay, channel recovery and shutdown cases as the standalone
+suite. It uses only in-process transport.
 
 ## License
 

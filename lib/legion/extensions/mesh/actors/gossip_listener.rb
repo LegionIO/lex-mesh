@@ -1,7 +1,5 @@
 # frozen_string_literal: true
 
-require 'legion/extensions/actors/subscription'
-
 module Legion
   module Extensions
     module Mesh

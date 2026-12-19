@@ -9,7 +9,7 @@
 - Private handoff runners verify the active session, destination and worker. They do not create tasks, start chains or expose HTTP or MCP operations.
 - Broker traffic now requires separate Vault-backed Ed25519 signing identities, pinned public-key fingerprints and authenticated cluster encryption. Upgrade both endpoints together. Lite remains process-local.
 - A temporary exclusive `gaia.outbound.owner` queue prevents concurrent routers from consuming one another's replies. The durable reply queue and worker routing keys are unchanged.
-- Require `legion-transport` 1.4.32 or later for confirmed publication and Lite routing, and `legion-crypt` 1.6.0 or later for authenticated encryption. The host is a test dependency only.
+- Require `legion-transport` 1.4.32 or later for confirmed publication and Lite routing, and `legion-crypt` 1.6.0 or later for authenticated encryption. The standalone suite exercises the transport and signing gems without installing the LegionIO host. The optional hosted check uses the same delivery assertions.
 
 ## [0.4.11] - 2026-12-18
 

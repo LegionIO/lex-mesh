@@ -48,9 +48,9 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::GaiaRouter do
     end
   end
 
-  it 'loads the native host in its own Lite process and verifies actual delivery through both subscriptions' do
+  it 'delivers through both subscriptions using the standalone Lite transport' do
     env = { 'LEGION_MODE' => 'lite', 'LEGION_DNS_BOOTSTRAP' => 'false' }
-    messages, status = Open3.capture2e(env, RbConfig.ruby, '-Ilib', 'spec/fixtures/gaia_delivery.rb')
+    messages, status = Open3.capture2e(env, RbConfig.ruby, '-Ilib', 'spec/fixtures/gaia_standalone.rb')
     expect(status.success?).to be(true), messages
   end
 

@@ -1,15 +1,7 @@
 # frozen_string_literal: true
 
 require 'bundler/setup'
-require 'legion/logging'
-require 'legion/settings'
-require 'legion/cache/helper'
-require 'legion/crypt/helper'
-require 'legion/data/helper'
-require 'legion/json/helper'
-require 'legion/transport'
-
-require 'legion/extensions/core'
+require_relative 'fixtures/mesh_host'
 
 Legion::Settings[:client] ||= {}
 Legion::Settings[:client][:name] = 'test-agent'

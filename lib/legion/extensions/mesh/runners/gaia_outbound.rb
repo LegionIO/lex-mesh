@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require 'legion/extensions/definitions'
 require 'legion/extensions/mesh/helpers/gaia_router'
 require 'legion/extensions/mesh/helpers/gaia_router/internal'
 
