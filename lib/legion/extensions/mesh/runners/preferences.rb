@@ -41,7 +41,7 @@ module Legion
             return { success: true, source: :local_default, profile: default_profile, error: :query_failed } unless accepted
 
             { success: true, source: :pending, correlation_id: correlation_id, profile: default_profile }
-          rescue IOError, SystemCallError, RuntimeError, Timeout::Error, Legion::Transport::EncryptionNotReady, Legion::Transport::PayloadTooLarge => e
+          rescue IOError, SystemCallError, RuntimeError, Legion::Transport::EncryptionNotReady, Legion::Transport::PayloadTooLarge => e
             raise if e.is_a?(FrozenError)
 
             error = Legion::Extensions::Mesh::Helpers::PreferenceProfile.diagnostic(exception: e)
@@ -126,7 +126,7 @@ module Legion
               correlation_id:      msg[:correlation_id],
               spool:               false
             ).publish
-          rescue IOError, SystemCallError, RuntimeError, Timeout::Error, Legion::Transport::EncryptionNotReady, Legion::Transport::PayloadTooLarge => e
+          rescue IOError, SystemCallError, RuntimeError, Legion::Transport::EncryptionNotReady, Legion::Transport::PayloadTooLarge => e
             raise if e.is_a?(FrozenError)
 
             error = Legion::Extensions::Mesh::Helpers::PreferenceProfile.diagnostic(exception: e)
