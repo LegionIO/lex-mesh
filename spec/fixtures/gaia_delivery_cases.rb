@@ -29,7 +29,7 @@ module MeshDeliveryCases
       Legion::Settings.loader.settings[:data] = { connected: false }
       Legion::Settings.loader.settings[:api] = { lex_routes: { enabled: true } }
       Legion::Settings[:client][:name] = 'test-agent'
-      Legion::Settings[:extensions][:mesh] = { workers: 3 }
+      Legion::Settings[:extensions][:mesh].merge!(workers: 3, client_name: 'test-agent')
 
       receiver = MeshFixtureReceiver.new
       raise 'unexpected default subscription' unless yield.empty?
@@ -89,6 +89,12 @@ module MeshDeliveryCases
       listener = Legion::Extensions::Mesh::Helpers::GaiaRouter.listener(role: :agent)
       frames = %w[first second third].map do |id|
         Legion::Extensions::Mesh::Transport::Messages::GaiaInboundReceive.new(frame: input.merge(id: id))
+      end
+      Legion::Settings.with_overlay({ extensions: { mesh: { gaia_router: { max_pending: 129 } } } }) do
+        listener.authorize_local(message: frames[0], sender: router)
+        raise 'out of range pending limit accepted'
+      rescue ArgumentError => e
+        raise unless e.message.include?('max_pending')
       end
       first = listener.authorize_local(message: frames[0], sender: router)
       second = listener.authorize_local(message: frames[1], sender: router)

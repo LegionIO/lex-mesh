@@ -1,17 +1,18 @@
 # frozen_string_literal: true
 
 require 'securerandom'
-require_relative '../helpers/pending_requests'
-require_relative '../helpers/delegation'
-require_relative '../helpers/registry'
-require_relative 'mesh'
+require 'legion/extensions/mesh/helpers/pending_requests'
+require 'legion/extensions/mesh/helpers/delegation'
+require 'legion/extensions/mesh/helpers/registry'
+require 'legion/extensions/mesh/runners/mesh'
 
 module Legion
   module Extensions
     module Mesh
       module Runners
-        module TaskRequest # rubocop:disable Legion/Extension/RunnerIncludeHelpers
-          include Runners::Mesh
+        module TaskRequest
+          extend self
+          include Legion::Extensions::Mesh::Runners::Mesh
 
           DEFAULT_TIMEOUT = 30
 
@@ -75,11 +76,11 @@ module Legion
           end
 
           def task_pending
-            @task_pending ||= Helpers::PendingRequests.new(default_ttl: DEFAULT_TIMEOUT)
+            @task_pending ||= Legion::Extensions::Mesh::Helpers::PendingRequests.new(default_ttl: DEFAULT_TIMEOUT)
           end
 
           def delegation_tracker
-            @delegation_tracker ||= Helpers::Delegation.new
+            @delegation_tracker ||= Legion::Extensions::Mesh::Helpers::Delegation.new
           end
         end
       end

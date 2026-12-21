@@ -2,6 +2,7 @@
 
 require 'concurrent/hash'
 require 'legion/transport'
+require 'legion/extensions/mesh/settings'
 require 'legion/extensions/mesh/helpers/gaia_router/session'
 
 module Legion
@@ -23,19 +24,23 @@ module Legion
           @consumers = Concurrent::Hash.new
 
           class << self
+            include Legion::Settings::Helper
+
             def valid_worker_id?(worker_id:, **)
               worker_id.is_a?(String) && worker_id.ascii_only? && WORKER_ID.match?(worker_id) &&
                 !worker_id.end_with?('.') && !worker_id.include?('..')
             end
 
-            def enabled?(config:, actor:, **)
+            def enabled?(actor:, **)
+              config = settings
               return false if config[:enabled] == false || (config.key?(:workers) && !config[:workers].to_i.positive?)
 
-              options = config.dig(:runners, actor)
+              # Per-runner options are optional host overrides, including an explicit false.
+              options = config[:runners]&.[](actor)
               return false if options && options[:enabled] == false
+              return options[:remote_invocable] == true if options && !options[:remote_invocable].nil?
 
-              remote = options && options[:remote_invocable]
-              remote.nil? ? config[:remote_invocable] != false : remote == true
+              config[:remote_invocable] != false
             end
 
             def attach(role:, receiver:, worker_id: nil, allowed_worker_ids: [], **)

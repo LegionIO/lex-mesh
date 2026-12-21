@@ -4,13 +4,7 @@ require 'spec_helper'
 require 'legion/extensions/mesh/runners/task_request'
 
 RSpec.describe Legion::Extensions::Mesh::Runners::TaskRequest do
-  subject(:runner) { Object.new.extend(described_class) }
-
-  before do
-    runner.instance_variable_set(:@mesh_registry, nil)
-    runner.instance_variable_set(:@task_pending, nil)
-    runner.instance_variable_set(:@delegation_tracker, nil)
-  end
+  subject(:runner) { Legion::Extensions::Mesh::Client.new }
 
   describe '#request_task' do
     before do

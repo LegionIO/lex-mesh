@@ -1,6 +1,14 @@
 # frozen_string_literal: true
 
 require 'time'
+require 'legion/transport'
+require 'legion/extensions/mesh/settings'
+require 'legion/extensions/mesh/helpers/registry'
+require 'legion/extensions/mesh/helpers/peer_table'
+require 'legion/extensions/mesh/transport/exchanges/fanout'
+require 'legion/extensions/mesh/transport/messages/mesh_departure'
+require 'legion/extensions/mesh/transport/messages/mesh_conflict'
+require 'legion/extensions/mesh/transport/messages/gossip'
 
 module Legion
   module Extensions
@@ -10,8 +18,9 @@ module Legion
           REGISTRY_INIT_LOCK = Mutex.new
           private_constant :REGISTRY_INIT_LOCK
 
-          include Legion::Extensions::Helpers::Lex if Legion::Extensions.const_defined?(:Helpers, false) &&
-                                                      Legion::Extensions::Helpers.const_defined?(:Lex, false)
+          extend self
+          include Legion::Settings::Helper
+          include Legion::Transport::Helper
 
           def register(agent_id:, capabilities: [], endpoint: nil, **)
             mesh_registry.register_agent(agent_id, capabilities: capabilities, endpoint: endpoint)
@@ -38,7 +47,7 @@ module Legion
           end
 
           def send_message(from:, to: nil, capability: nil, pattern: :unicast, payload: {}, **)
-            return { error: :invalid_pattern } unless Helpers::Topology.valid_pattern?(pattern)
+            return { error: :invalid_pattern } unless Legion::Extensions::Mesh::Helpers::Topology.valid_pattern?(pattern)
 
             msg = mesh_registry.route_message(from: from, to: to, capability: capability,
                                               pattern: pattern, payload: payload)
@@ -81,7 +90,7 @@ module Legion
                 log.debug "[mesh] ttl-expired agent not found in registry: agent=#{agent_id}"
               end
             end
-            peers = registry.all_agents.first(gossip_max_peers).map do |agent|
+            peers = registry.all_agents.first(settings[:gossip][:max_peers_per_message]).map do |agent|
               agent.slice(:agent_id, :capabilities, :node, :source, :status, :generation,
                           :last_seen, :registered_at).transform_values { |v| v.is_a?(Time) ? v.to_s : v }
             end
@@ -89,13 +98,14 @@ module Legion
             @gossip_round = (@gossip_round || 0) + 1
             publish_gossip_message(peers)
             { success: true, peers_broadcast: peers.size, gossip_round: @gossip_round }
-          rescue StandardError => e
-            { success: false, reason: :error, message: e.message }
+          rescue IOError, SystemCallError, Timeout::Error, Legion::Transport::EncryptionNotReady, Legion::Transport::PayloadTooLarge => e
+            handle_exception(e, level: :warn, operation: :publish_gossip)
+            { success: false, reason: :error }
           end
 
           def merge_gossip(incoming_peers:, sender: nil, **)
             registry = mesh_registry
-            local_node = local_node_name
+            local_node = settings[:client_name]
             conflict_agents = []
             merged = 0
             incoming_peers.each do |raw_peer|
@@ -116,11 +126,6 @@ module Legion
             end
 
             { success: true, merged: merged, total_peers: incoming_peers.size, conflicts: conflict_agents.size }
-          rescue ArgumentError, NameError, TypeError, FrozenError => e
-            raise e
-          rescue StandardError => e
-            handle_exception(e, level: :warn, operation: :merge_gossip)
-            { success: false, reason: :error, message: e.message }
           end
 
           def dispatch_gossip_message(type: nil, sender: nil, peers: [], **)
@@ -146,28 +151,28 @@ module Legion
           end
 
           def publish_mesh_departure(agent_id:, capabilities:)
-            return unless defined?(Legion::Extensions::Mesh::Transport::Messages::MeshDeparture)
+            return unless transport_connected?
 
             Legion::Extensions::Mesh::Transport::Messages::MeshDeparture.new(
               agent_id: agent_id, capabilities: capabilities
             ).publish
             log.debug "[mesh] departure signal published: agent=#{agent_id}"
-          rescue StandardError => e
-            log.warn "[mesh] failed to publish departure signal: #{e.message}"
+          rescue IOError, SystemCallError, Timeout::Error, Legion::Transport::EncryptionNotReady, Legion::Transport::PayloadTooLarge => e
+            handle_exception(e, level: :warn, operation: :publish_mesh_departure)
           end
 
           def publish_gossip_message(peers)
-            return unless defined?(Legion::Extensions::Mesh::Transport::Messages::Gossip)
+            return unless transport_connected?
 
             Legion::Extensions::Mesh::Transport::Messages::Gossip.new(
-              sender:       local_node_name,
+              sender:       settings[:client_name],
               gossip_round: @gossip_round,
               peers:        peers
             ).publish
           end
 
           def publish_mesh_conflict(local_node:, conflicting_node:, conflict_agents:)
-            return unless defined?(Legion::Extensions::Mesh::Transport::Messages::MeshConflict)
+            return unless transport_connected?
 
             Legion::Extensions::Mesh::Transport::Messages::MeshConflict.new(
               local_node:       local_node,
@@ -175,8 +180,8 @@ module Legion
               conflict_agents:  conflict_agents
             ).publish
             log.warn "[mesh] split-brain detected: node=#{conflicting_node} claims agents on #{local_node}: #{conflict_agents.join(',')}"
-          rescue StandardError => e
-            log.warn "[mesh] failed to publish conflict signal: #{e.message}"
+          rescue IOError, SystemCallError, Timeout::Error, Legion::Transport::EncryptionNotReady, Legion::Transport::PayloadTooLarge => e
+            handle_exception(e, level: :warn, operation: :publish_mesh_conflict)
           end
 
           def upsert_remote_peer(peer, registry)
@@ -209,19 +214,9 @@ module Legion
             else
               Time.parse(value.to_s)
             end
-          rescue ArgumentError => _e
+          rescue ArgumentError => e
+            handle_exception(e, level: :warn, operation: :parse_last_seen)
             Time.now.utc
-          end
-
-          def gossip_max_peers
-            settings = Legion::Settings.dig(:mesh, :gossip)
-            (settings.is_a?(Hash) ? settings[:max_peers_per_message] : nil) || 100
-          rescue StandardError => _e
-            100
-          end
-
-          def local_node_name(**)
-            Legion::Settings.dig(:client, :name)
           end
 
           def mesh_registry(**)
@@ -231,7 +226,7 @@ module Legion
           end
 
           def peer_table
-            @peer_table ||= Helpers::PeerTable.new
+            @peer_table ||= Legion::Extensions::Mesh::Helpers::PeerTable.new
           end
         end
       end

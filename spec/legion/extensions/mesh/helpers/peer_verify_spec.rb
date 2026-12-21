@@ -14,10 +14,11 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::PeerVerify do
        capabilities: %w[query task], rate_limit: 5 }]
   end
 
-  before do
+  around do |example|
     described_class.reset_counters!
-    stub_const('Legion::Settings', Module.new) unless defined?(Legion::Settings)
-    allow(Legion::Settings).to receive(:dig).with(:mesh, :trusted_peers).and_return(peer_config)
+    Legion::Settings.with_overlay({ extensions: { mesh: { trusted_peers: peer_config } } }) { example.run }
+  ensure
+    described_class.reset_counters!
   end
 
   describe '.sign_message' do
@@ -44,6 +45,12 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::PeerVerify do
       expect(result[:reason]).to eq(:invalid_signature)
     end
 
+    it 'requires the verified bytes and decoded payload to agree' do
+      signed = described_class.sign_message({ hello: 'world' }, private_key_b64)
+      signed[:payload] = { hello: 'different' }
+      expect(described_class.verify_message(signed, org_id: 'acme')).to include(valid: false, reason: :invalid_signature)
+    end
+
     it 'rejects unknown peers' do
       signed = described_class.sign_message({ hello: 'world' }, private_key_b64)
       result = described_class.verify_message(signed, org_id: 'unknown-org')
@@ -53,6 +60,13 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::PeerVerify do
   end
 
   describe '.check_rate_limit' do
+    it 'uses the configured limit for peers without an override, including an explicit zero' do
+      Legion::Settings.with_overlay({ extensions: { mesh: { peer_rate_limit: 0 } } }) do
+        expect(described_class.check_rate_limit('other')).to include(allowed: false)
+        expect(described_class.check_rate_limit('acme')).to include(allowed: true, remaining: 4)
+      end
+    end
+
     it 'allows messages within limit' do
       result = described_class.check_rate_limit('acme')
       expect(result[:allowed]).to be true

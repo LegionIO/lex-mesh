@@ -2,32 +2,6 @@
 
 require 'spec_helper'
 
-unless defined?(Legion::Transport::Message)
-  module Legion
-    module Transport
-      class Message
-        def initialize(**options)
-          @options = options
-        end
-      end
-    end
-  end
-end
-
-unless defined?(Legion::Transport::Exchanges::Agent)
-  module Legion
-    module Transport
-      module Exchanges
-        class Agent
-          def self.name
-            'Legion::Transport::Exchanges::Agent'
-          end
-        end
-      end
-    end
-  end
-end
-
 require 'legion/extensions/mesh/transport/messages/preference_query'
 
 RSpec.describe Legion::Extensions::Mesh::Transport::Messages::PreferenceQuery do

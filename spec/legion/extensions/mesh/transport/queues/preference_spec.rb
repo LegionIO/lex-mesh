@@ -1,61 +1,46 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-
-unless defined?(Legion::Transport::Queues::Agent)
-  module Legion
-    module Transport
-      module Queues
-        class Agent
-          def initialize(agent_id: nil, **)
-            @agent_id = agent_id
-          end
-
-          def queue_name
-            @agent_id ? "agent.#{@agent_id}" : 'agent.default'
-          end
-        end
-      end
-    end
-  end
-end
-
 require 'legion/extensions/mesh/transport/queues/preference'
 
 RSpec.describe Legion::Extensions::Mesh::Transport::Queues::Preference do
-  describe 'with explicit agent_id' do
-    subject(:queue) { described_class.allocate.tap { |q| q.instance_variable_set(:@agent_id, 'worker-1') } }
+  let(:channel) do
+    dead_letters = double('DLX channel', exchange_declare_without_recording_topology: true, queue_declare_without_recording_topology: true,
+                                          queue_bind: true, open?: true, close: true)
+    connection = double('receiving connection', open?: true, create_channel: dead_letters)
+    double('receiving channel', connection: connection, open?: true, register_queue: true, record_queue: true)
+  end
 
-    describe '#queue_name' do
-      it 'appends .preferences to the agent queue name' do
-        expect(queue.queue_name).to eq('agent.worker-1.preferences')
-      end
-    end
-
-    describe '#bind_routing_key' do
-      it 'returns the preferences routing key' do
-        expect(queue.bind_routing_key).to eq('agent.worker-1.preferences')
-      end
+  before do
+    allow(channel).to receive(:queue_declare) do |name, options|
+      expect(options).to include(exclusive: true, auto_delete: true)
+      double('declared', queue: name)
     end
   end
 
-  describe 'with default agent_id from settings' do
-    subject(:queue) { described_class.allocate.tap { |q| q.instance_variable_set(:@agent_id, nil) } }
+  it 'uses an explicit agent ID for both the declared name and exact routing key' do
+    queue = described_class.new(agent_id: 'worker-1', channel: channel)
+    expect(queue.name).to eq('agent.worker-1.preferences')
+    expect(queue.queue_name).to eq(queue.name)
+    expect(queue.bind_routing_key).to eq(queue.name)
+  end
 
-    before do
-      stub_const('Legion::Settings', { client: { name: 'my-agent' } })
+  it 'binds each declaration to its own live Mesh identity across settings changes' do
+    queue = described_class.new(channel: channel)
+    expect(queue.name).to eq('agent.test-agent.preferences')
+    Legion::Settings.with_overlay({ extensions: { mesh: { client_name: 'my-agent' } } }) do
+      updated = described_class.new(channel: channel)
+      expect(updated.name).to eq('agent.my-agent.preferences')
+      expect(updated.queue_name).to eq(updated.name)
+      expect(updated.bind_routing_key).to eq(updated.name)
+      expect(queue.bind_routing_key).to eq(queue.name)
     end
+  end
 
-    describe '#queue_name' do
-      it 'uses settings for the agent name' do
-        expect(queue.queue_name).to eq('agent.my-agent.preferences')
-      end
-    end
-
-    describe '#bind_routing_key' do
-      it 'uses settings for the routing key' do
-        expect(queue.bind_routing_key).to eq('agent.my-agent.preferences')
-      end
+  it 'rejects a missing queue identity before declaring anything' do
+    Legion::Settings.with_overlay({ extensions: { mesh: { client_name: nil } } }) do
+      expect(channel).not_to receive(:queue_declare)
+      expect { described_class.new(channel: channel) }.to raise_error(ArgumentError, /identity/)
     end
   end
 end

@@ -3,7 +3,7 @@
 require 'digest/sha2'
 require 'legion/crypt'
 require 'legion/extensions/mesh/helpers/gaia_router'
-require 'legion/extensions/mesh/helpers/policy'
+require 'legion/extensions/mesh/helpers/validation'
 require 'legion/extensions/mesh/transport/gaia_router_owner'
 
 module Legion
@@ -30,7 +30,7 @@ module Legion
 
           def enabled?(**)
             return false unless super() && transport_connected?
-            return false unless Legion::Extensions::Mesh::Helpers::GaiaRouter.enabled?(config: settings, actor: actor_name.to_sym)
+            return false unless Legion::Extensions::Mesh::Helpers::GaiaRouter.enabled?(actor: actor_name.to_sym)
 
             session = Legion::Extensions::Mesh::Helpers::GaiaRouter.session(role: role)
             !session.nil? && (transport_lite_mode? || session.broker_configured?)
@@ -116,7 +116,10 @@ module Legion
             return false if role == :agent && payload[:worker_id] != session.worker_id
 
             key = Digest::SHA256.digest(json_dump(payload))
-            limit = Legion::Extensions::Mesh::Helpers::Policy.max_pending
+            limit = settings[:gaia_router][:max_pending]
+            Legion::Extensions::Mesh::Helpers::Validation.validate_capacity!(
+              value: limit, key: :max_pending, ceiling: Legion::Extensions::Mesh::MAX_LOCAL_PROOFS
+            )
             # Never evict an outstanding single-use proof to make room.
             @lock.synchronize do
               return false if @proofs.size >= limit || @proofs.key?(key)

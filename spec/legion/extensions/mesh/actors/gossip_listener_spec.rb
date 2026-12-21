@@ -43,18 +43,12 @@ RSpec.describe Legion::Extensions::Mesh::Actor::GossipListener do
   end
 
   describe '#enabled?' do
-    context 'when Mesh runner and Transport are both available' do
-      it 'returns truthy' do
-        stub_const('Legion::Transport', Module.new)
-        expect(actor.enabled?).to be_truthy
-      end
+    it 'is enabled with the active transport' do
+      Legion::Settings.with_overlay({ transport: { connected: true } }) { expect(actor.enabled?).to be(true) }
     end
 
-    context 'when Transport is not available' do
-      it 'returns falsey' do
-        hide_const('Legion::Transport')
-        expect(actor.enabled?).to be_falsey
-      end
+    it 'is disabled while the transport is disconnected' do
+      Legion::Settings.with_overlay({ transport: { connected: false } }) { expect(actor.enabled?).to be(false) }
     end
   end
 end

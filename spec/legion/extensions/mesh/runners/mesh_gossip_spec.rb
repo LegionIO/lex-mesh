@@ -3,12 +3,10 @@
 require 'spec_helper'
 
 RSpec.describe 'Gossip runner methods' do
-  subject { Object.new.extend(Legion::Extensions::Mesh::Runners::Mesh) }
+  subject { Legion::Extensions::Mesh::Client.new }
 
-  before do
-    allow(subject).to receive(:mesh_registry).and_return(
-      Legion::Extensions::Mesh::Helpers::Registry.new # rubocop:disable Legion/Singleton/UseInstance
-    )
+  around do |example|
+    Legion::Settings.with_overlay({ extensions: { mesh: { client_name: 'local-node' } } }) { example.run }
   end
 
   describe '#merge_gossip' do
@@ -39,7 +37,6 @@ RSpec.describe 'Gossip runner methods' do
 
     it 'skips agents from local node' do
       local_name = 'local-node'
-      allow(subject).to receive(:local_node_name).and_return(local_name)
 
       incoming = [
         { agent_id: 'local-agent', node: local_name, generation: 1 }
@@ -63,7 +60,6 @@ RSpec.describe 'Gossip runner methods' do
 
     context 'split-brain detection' do
       before do
-        allow(subject).to receive(:local_node_name).and_return('local-node')
         allow(subject).to receive(:publish_mesh_conflict)
       end
 
@@ -154,6 +150,17 @@ RSpec.describe 'Gossip runner methods' do
   end
 
   describe '#publish_gossip' do
+    it 'reads the configured message limit and sender from the same Mesh namespace as the heartbeat' do
+      subject.register(agent_id: 'first')
+      subject.register(agent_id: 'second')
+      message = instance_double(Legion::Extensions::Mesh::Transport::Messages::Gossip, publish: nil)
+      expect(Legion::Extensions::Mesh::Transport::Messages::Gossip).to receive(:new)
+        .with(hash_including(sender: 'local-node', peers: [hash_including(agent_id: 'first')])).and_return(message)
+      Legion::Settings.with_overlay({ transport: { connected: true }, extensions: { mesh: { gossip: { max_peers_per_message: 1 } } } }) do
+        expect(subject.publish_gossip).to include(success: true, peers_broadcast: 1)
+      end
+    end
+
     it 'returns success with peer count' do
       allow(subject).to receive(:publish_gossip_message)
       result = subject.publish_gossip

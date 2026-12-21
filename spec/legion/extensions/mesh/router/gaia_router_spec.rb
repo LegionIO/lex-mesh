@@ -54,6 +54,16 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::GaiaRouter do
     expect(status.success?).to be(true), messages
   end
 
+  it 'applies the live host and runner switches even when a caller supplies other settings' do
+    [{ enabled: false }, { workers: 0 }, { remote_invocable: false },
+     { runners: { gaia_inbound: { enabled: false } } }, { runners: { gaia_inbound: { remote_invocable: false } } }].each do |options|
+      Legion::Settings.with_overlay({ extensions: { mesh: options } }) do
+        expect(described_class.enabled?(actor: :gaia_inbound, config: { enabled: true })).to be(false)
+      end
+    end
+    expect(described_class.enabled?(actor: :gaia_inbound)).to be(true)
+  end
+
   it 'accepts stable worker IDs only, without wildcard queue addressing or empty route segments' do
     ['worker-a', 'v2.agent:one', 'a_1'].each { |id| expect(described_class.valid_worker_id?(worker_id: id)).to be(true) }
     [nil, 1, '', '.worker', 'worker.', 'worker..a', '#', '*', 'agent.*', 'white space', 'a' * 129].each do |id|

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require 'legion/extensions/mesh/helpers/policy'
+require 'legion/extensions/mesh/helpers/validation'
 
 module Legion
   module Extensions
@@ -16,7 +16,9 @@ module Legion
           end
 
           def time(**)
-            Legion::Extensions::Mesh::Helpers::Policy.interval(actor: :heartbeat)
+            seconds = settings[:intervals][:heartbeat]
+            Legion::Extensions::Mesh::Helpers::Validation.validate_duration!(value: seconds, key: :heartbeat)
+            seconds
           end
 
           def run_now?
@@ -36,7 +38,7 @@ module Legion
           end
 
           def args
-            { agent_id: Legion::Settings[:client][:name] }
+            { agent_id: settings[:client_name] }
           end
         end
       end

@@ -1,13 +1,16 @@
 # frozen_string_literal: true
 
-require_relative '../helpers/delegation'
+require 'legion/logging'
+require 'legion/transport'
+require 'legion/extensions/mesh/helpers/delegation'
 
 module Legion
   module Extensions
     module Mesh
       module Runners
         module Delegation
-          include Legion::Extensions::Helpers::Lex if defined?(Legion::Extensions::Helpers::Lex)
+          extend self
+          include Legion::Logging::Helper
 
           def delegate(from:, to:, task_context:, consent_level: :execute, parent_delegation_id: nil, **)
             result = delegation_tracker.create(
@@ -56,6 +59,7 @@ module Legion
           private
 
           def publish_delegation_event(event_type, record)
+            # Audit events are supported only when the optional lex-audit plugin is loaded.
             return unless defined?(Legion::Extensions::Audit::Transport::Messages::Audit)
 
             Legion::Extensions::Audit::Transport::Messages::Audit.new(
@@ -65,20 +69,12 @@ module Legion
               resource:     "delegation:#{record[:delegation_id]}",
               detail:       { to: record[:to_agent_id], depth: record[:depth], consent: record[:consent_level] }
             ).publish
-          rescue StandardError => e
-            log.warn "[mesh] failed to publish #{event_type}: #{e.message}"
+          rescue IOError, SystemCallError, Timeout::Error, Legion::Transport::EncryptionNotReady, Legion::Transport::PayloadTooLarge => e
+            handle_exception(e, level: :warn, operation: :publish_delegation_event)
           end
 
           def delegation_tracker
-            @delegation_tracker ||= begin
-              max_depth = nil
-              max_active = nil
-              if defined?(Legion::Settings)
-                max_depth  = Legion::Settings.dig(:mesh, :delegation, :max_depth)
-                max_active = Legion::Settings.dig(:mesh, :delegation, :max_active_per_agent)
-              end
-              Helpers::Delegation.new(max_depth: max_depth || 3, max_active_per_agent: max_active || 10)
-            end
+            @delegation_tracker ||= Legion::Extensions::Mesh::Helpers::Delegation.new
           end
         end
       end

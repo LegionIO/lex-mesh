@@ -5,7 +5,7 @@ require 'time'
 require 'legion/json'
 require 'legion/json/helper'
 require 'legion/logging'
-require 'legion/extensions/mesh/helpers/policy'
+require 'legion/extensions/mesh/helpers/validation'
 
 module Legion
   module Extensions
@@ -15,6 +15,7 @@ module Legion
           # Keep the memory provider as the single source of truth. A revision makes
           # same-clock updates deterministic even when a restored store changes row order.
           class History
+            include Legion::Settings::Helper
             include Legion::Logging::Helper
             include Legion::JSON::Helper
 
@@ -150,8 +151,8 @@ module Legion
               return { cleared: false, reason: reason } if reason
 
               # Erasure never depends on the deployment's scoring weights.
-              sources = Legion::Extensions::Mesh.default_settings[:preferences][:source_confidence]
-              return { cleared: false, reason: :invalid_source } unless source.nil? || sources.keys.map(&:to_s).include?(source.to_s)
+              sources = Legion::Extensions::Mesh::PREFERENCE_SOURCES
+              return { cleared: false, reason: :invalid_source } unless source.nil? || sources.any? { |key| key.to_s == source.to_s }
 
               self.class.synchronize_write do
                 entries, failure = read
@@ -247,9 +248,9 @@ module Legion
             end
 
             def latest(options)
-              weights = Legion::Extensions::Mesh::Helpers::Policy.preferences[:source_confidence]
+              weights = settings[:preferences][:source_confidence]
               options.max_by do |item|
-                [weights.fetch(item[:source]), item[:revision], item[:created_at], item[:id]]
+                [weights[item[:source].to_sym], item[:revision], item[:created_at], item[:id]]
               end
             end
 

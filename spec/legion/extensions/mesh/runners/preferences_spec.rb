@@ -11,13 +11,7 @@ RSpec.describe Legion::Extensions::Mesh::Runners::Preferences do
   let(:client_name) { 'host-agent' }
 
   around do |example|
-    extensions = Legion::Settings[:extensions]
-    original = extensions.slice(:mesh)
-    extensions[:mesh] = { client_name: client_name }
-    example.run
-  ensure
-    extensions.delete(:mesh)
-    extensions.merge!(original)
+    Legion::Settings.with_overlay({ extensions: { mesh: { client_name: client_name } } }) { example.run }
   end
 
   before { Legion::Extensions::Mesh::Helpers::PreferenceProfile.clear_mesh_cache! }
@@ -88,18 +82,15 @@ RSpec.describe Legion::Extensions::Mesh::Runners::Preferences do
     context 'with transport available' do
       before do
         allow(runner).to receive(:transport_connected?).and_return(true)
-        stub_const('Legion::Extensions::Mesh::Transport::Messages::PreferenceQuery',
-                   Class.new do
-                     def initialize(**opts); end
-
-                     def publish; end
-                   end)
+        allow(Legion::Extensions::Mesh::Transport::Messages::PreferenceQuery).to receive(:new).and_wrap_original do |constructor, **options|
+          constructor.call(**options).tap { |query| allow(query).to receive(:publish).and_return(accepted: true, status: :accepted) }
+        end
       end
 
       it 'uses the host identity in both the request and the reply route' do
-        expect(Legion::Extensions::Mesh::Transport::Messages::PreferenceQuery).to receive(:new)
-          .with(hash_including(requesting_agent_id: 'host-agent', reply_to: 'agent.host-agent.preferences')).and_call_original
         runner.query_preferences(target_agent_id: 'peer', client_name: 'untrusted', requesting_agent_id: 'untrusted')
+        expect(Legion::Extensions::Mesh::Transport::Messages::PreferenceQuery).to have_received(:new)
+          .with(hash_including(requesting_agent_id: 'host-agent', reply_to: 'agent.host-agent.preferences'))
       end
 
       context 'without a host-provided identity' do
@@ -112,6 +103,13 @@ RSpec.describe Legion::Extensions::Mesh::Runners::Preferences do
           expect(runner.send(:pending_requests).pending_count).to eq(0)
           runner.dispatch_preference_message(type: 'preference_query', requesting_agent_id: 'peer', correlation_id: 'reply')
         end
+      end
+
+      it 'retires the callback immediately on a rejected publication' do
+        allow(runner).to receive(:publish_preference_query).and_return(accepted: false, status: :unroutable)
+        result = runner.query_preferences(target_agent_id: 'peer')
+        expect(result).to include(source: :local_default, error: :query_failed)
+        expect(runner.send(:pending_requests).pending_count).to eq(0)
       end
 
       it 'reports transport outages without exposing rejected preference data' do
@@ -128,6 +126,7 @@ RSpec.describe Legion::Extensions::Mesh::Runners::Preferences do
         end
         result = runner.query_preferences(target_agent_id: 'peer')
         expect(result).to include(source: :local_default, error: :query_failed)
+        expect(runner.send(:pending_requests).pending_count).to eq(0)
       end
 
       it 'propagates invalid transport arguments' do
@@ -185,10 +184,12 @@ RSpec.describe Legion::Extensions::Mesh::Runners::Preferences do
     context 'with trust module available' do
       let(:trust_runner) do
         Module.new do
-          def get_trust(agent_id:, domain: :general, **)
+          def self.get_trust(agent_id:, domain: :general, **)
             case agent_id
             when 'frozen-agent' then raise FrozenError, 'frozen trust state'
             when 'offline-agent' then raise IOError, 'private data'
+            when 'failed-agent' then { success: false, found: false, error: :storage_unavailable }
+            when 'invalid-agent' then { found: true, trust: {} }
             when 'trusted-agent' then { found: true, trust: { composite: 0.8 } }
             when 'untrusted-agent' then { found: true, trust: { composite: 0.1 } }
             else { found: false, agent_id: agent_id, domain: domain }
@@ -215,6 +216,12 @@ RSpec.describe Legion::Extensions::Mesh::Runners::Preferences do
       it 'does not turn a failed trust check into consent' do
         expect(runner).to receive(:handle_exception).with(an_instance_of(IOError), level: :warn, operation: :check_requester_trust)
         expect(runner.handle_preference_query(requesting_agent_id: 'offline-agent')).to include(success: false, reason: :insufficient_trust)
+      end
+
+      it 'distinguishes an unknown agent from unavailable or malformed trust data' do
+        %w[failed-agent invalid-agent].each do |agent_id|
+          expect(runner.handle_preference_query(requesting_agent_id: agent_id)).to include(success: false, reason: :insufficient_trust)
+        end
       end
 
       it 'returns profile for trusted agents' do
@@ -377,14 +384,8 @@ RSpec.describe Legion::Extensions::Mesh::Runners::Preferences do
     context 'with personality module available' do
       let(:personality_runner) do
         Module.new do
-          def personality_compatibility(**)
+          def self.personality_compatibility(**)
             { compatibility: 0.82, interpretation: :compatible }
-          end
-
-          private
-
-          def personality_store
-            @personality_store ||= Struct.new(:model).new(nil)
           end
         end
       end
@@ -398,7 +399,7 @@ RSpec.describe Legion::Extensions::Mesh::Runners::Preferences do
 
       it 'propagates an attempt to mutate frozen personality state' do
         stub_const('Legion::Extensions::Agentic::Self::Personality::Runners::Personality', Module.new do
-          def personality_compatibility(**)
+          def self.personality_compatibility(**)
             raise FrozenError, 'frozen traits'
           end
         end)

@@ -1,10 +1,14 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/mesh/transport/peer_subscription'
+
 module Legion
   module Extensions
     module Mesh
       module Actor
         class GossipListener < Legion::Extensions::Actors::Subscription
+          include Legion::Extensions::Mesh::Transport::PeerSubscription
+
           def runner_class
             Legion::Extensions::Mesh::Runners::Mesh
           end
@@ -30,10 +34,7 @@ module Legion
           end
 
           def enabled? # rubocop:disable Legion/Extension/ActorEnabledSideEffects
-            defined?(Legion::Extensions::Mesh::Runners::Mesh) &&
-              Legion.const_defined?(:Transport, false)
-          rescue StandardError => _e
-            false
+            super && transport_connected?
           end
         end
       end

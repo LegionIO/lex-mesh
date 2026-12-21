@@ -100,7 +100,7 @@ module Legion
 
             def publish(frame:, target:)
               source = @role == :agent ? :gaia_inbound : :gaia_outbound
-              unless transport_connected? && Legion::Extensions::Mesh::Helpers::GaiaRouter.enabled?(config: settings, actor: source)
+              unless transport_connected? && Legion::Extensions::Mesh::Helpers::GaiaRouter.enabled?(actor: source)
                 return { success: false, reason: :no_transport }
               end
 

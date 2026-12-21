@@ -5,7 +5,7 @@ require 'digest/sha2'
 require 'legion/crypt'
 require 'legion/crypt/ed25519'
 require 'legion/json/helper'
-require 'legion/settings/helper'
+require 'legion/extensions/mesh/settings'
 require 'legion/transport/tenant_topology'
 require 'legion/extensions/mesh/helpers/gaia_router/delivery_error'
 

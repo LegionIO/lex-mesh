@@ -8,15 +8,11 @@ module Legion
     module Mesh
       module Transport
         extend Legion::Extensions::Transport
-        extend Legion::Settings::Helper
 
-        # Adding the gaia exchange disables the builder's single-exchange default.
-        # Preserve the two existing Mesh bindings, excluding private frame queues.
+        # Exclusive preference queues bind on their receiving connection.
+        # Only gossip belongs on the Mesh fanout exchange.
         def self.e_to_q(**)
-          %w[gossip preference].map do |name|
-            { from: Legion::Extensions::Mesh::Transport::Exchanges::Fanout, to: name,
-              routing_key: "#{amqp_prefix}.runners.#{name}.#" }
-          end
+          [{ from: Legion::Extensions::Mesh::Transport::Exchanges::Fanout, to: 'gossip', routing_key: 'mesh.gossip' }]
         end
 
         def self.additional_e_to_q(**)
@@ -27,12 +23,12 @@ module Legion
           router = Legion::Extensions::Mesh::Helpers::GaiaRouter.session(role: :router)
           # Exclusive broker queues must be declared on their receiving
           # connection, never on the host's temporary topology connection.
-          if transport_lite_mode? && agent && Legion::Extensions::Mesh::Helpers::GaiaRouter.enabled?(config: settings, actor: :gaia_inbound)
+          if transport_lite_mode? && agent && Legion::Extensions::Mesh::Helpers::GaiaRouter.enabled?(actor: :gaia_inbound)
             bindings << { from: Legion::Transport::Exchanges::Agent, to: Legion::Extensions::Mesh::Transport::Queues::GaiaInbound,
                           routing_key: "agent.#{agent.worker_id}" }
           end
           if router && (transport_lite_mode? || router.broker_configured?) &&
-             Legion::Extensions::Mesh::Helpers::GaiaRouter.enabled?(config: settings, actor: :gaia_outbound)
+             Legion::Extensions::Mesh::Helpers::GaiaRouter.enabled?(actor: :gaia_outbound)
             bindings << { from: Legion::Extensions::Mesh::Transport::Exchanges::Gaia, to: Legion::Extensions::Mesh::Transport::Queues::GaiaOutbound,
                           routing_key: 'gaia.outbound' }
           end

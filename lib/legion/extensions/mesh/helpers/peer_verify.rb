@@ -1,75 +1,72 @@
 # frozen_string_literal: true
 
 require 'base64'
+require 'concurrent/hash'
+require 'ed25519'
+require 'legion/json/helper'
+require 'legion/logging'
+require 'legion/extensions/mesh/settings'
 
 module Legion
   module Extensions
     module Mesh
       module Helpers
         module PeerVerify
+          @counter_lock = Mutex.new
+          @counters = Concurrent::Hash.new
+
           class << self
-            def sign_message(payload, private_key_b64)
-              require 'ed25519'
-              key = Ed25519::SigningKey.new(Base64.strict_decode64(private_key_b64))
-              message_bytes = json_dump(payload)
+            include Legion::JSON::Helper
+            include Legion::Logging::Helper
+            include Legion::Settings::Helper
+
+            def sign_message(payload, private_key_b64, **)
+              key = ::Ed25519::SigningKey.new(Base64.strict_decode64(private_key_b64))
+              message_bytes = json_dump({ data: payload })
               signature = key.sign(message_bytes)
               { payload: payload, signature: Base64.strict_encode64(signature), signed_bytes: message_bytes }
             end
 
-            def verify_message(signed_message, org_id:)
-              peer = find_peer(org_id)
+            def verify_message(signed_message, org_id:, **)
+              peer = settings[:trusted_peers].find { |entry| entry[:org_id] == org_id }
               return { valid: false, org_id: org_id, reason: :unknown_peer } unless peer
 
-              require 'ed25519'
               pub_key_b64 = peer[:public_key].delete_prefix('ed25519:')
-              verify_key  = Ed25519::VerifyKey.new(Base64.strict_decode64(pub_key_b64))
-              signature   = Base64.strict_decode64(signed_message[:signature])
-              message_bytes = signed_message[:signed_bytes] || json_dump(signed_message[:payload])
+              verify_key = ::Ed25519::VerifyKey.new(Base64.strict_decode64(pub_key_b64))
+              signature = Base64.strict_decode64(signed_message[:signature])
+              message_bytes = json_dump({ data: signed_message[:payload] })
+              if signed_message.key?(:signed_bytes) && signed_message[:signed_bytes] != message_bytes
+                return { valid: false, org_id: org_id, reason: :invalid_signature }
+              end
+
               verify_key.verify(signature, message_bytes)
               { valid: true, org_id: org_id }
-            rescue Ed25519::VerifyError => _e
+            rescue ::Ed25519::VerifyError => e
+              handle_exception(e, level: :warn, operation: :verify_peer_signature)
               { valid: false, org_id: org_id, reason: :invalid_signature }
-            rescue StandardError => e
-              { valid: false, org_id: org_id, reason: :error, message: e.message }
+            rescue ArgumentError => e
+              handle_exception(e, level: :warn, operation: :decode_peer_signature)
+              { valid: false, org_id: org_id, reason: :error }
             end
 
-            def check_rate_limit(org_id)
-              @counters ||= Hash.new { |h, k| h[k] = { count: 0, window_start: Time.now.utc } } # rubocop:disable ThreadSafety/ClassInstanceVariable
-              counter = @counters[org_id] # rubocop:disable ThreadSafety/ClassInstanceVariable
-              peer  = find_peer(org_id)
-              limit = peer&.dig(:rate_limit) || 100
+            def check_rate_limit(org_id, **)
+              peer = settings[:trusted_peers].find { |entry| entry[:org_id] == org_id }
+              limit = settings[:peer_rate_limit]
+              limit = peer[:rate_limit] if peer&.key?(:rate_limit)
 
-              if Time.now.utc - counter[:window_start] > 60
-                counter[:count] = 0
-                counter[:window_start] = Time.now.utc
+              @counter_lock.synchronize do
+                now = Time.now.utc
+                counter = @counters[org_id]
+                @counters[org_id] = counter = { count: 0, window_start: now } if counter.nil? || now - counter[:window_start] > 60
+                counter[:count] += 1
+                return { allowed: true, remaining: limit - counter[:count] } if counter[:count] <= limit
+
+                { allowed: false, error: :rate_limited, org_id: org_id }
               end
-
-              counter[:count] += 1
-              return { allowed: true, remaining: limit - counter[:count] } if counter[:count] <= limit
-
-              { allowed: false, error: :rate_limited, org_id: org_id }
             end
 
-            def reset_counters!
-              @counters = nil # rubocop:disable ThreadSafety/ClassInstanceVariable
-            end
-
-            private
-
-            def find_peer(org_id)
-              return nil unless defined?(Legion::Settings)
-
-              peers = Legion::Settings.dig(:mesh, :trusted_peers) || []
-              peers.find { |p| p[:org_id] == org_id }
-            end
-
-            def json_dump(data)
-              if defined?(Legion::JSON)
-                Legion::JSON.dump({ data: data }) # rubocop:disable Legion/HelperMigration/DirectJson
-              else
-                require 'json'
-                ::JSON.dump({ data: data })
-              end
+            def reset_counters!(**)
+              @counter_lock.synchronize { @counters.clear }
             end
           end
         end

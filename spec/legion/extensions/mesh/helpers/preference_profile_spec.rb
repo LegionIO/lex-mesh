@@ -726,23 +726,15 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::PreferenceProfile do
   end
 
   describe 'source confidence settings' do
-    it 'includes observation source' do
-      expect(Legion::Extensions::Mesh::Helpers::Policy.preferences[:source_confidence]).to have_key('observation')
-      expect(Legion::Extensions::Mesh::Helpers::Policy.preferences[:source_confidence]['observation']).to eq(0.55)
-    end
-
-    it 'includes llm_inference source' do
-      expect(Legion::Extensions::Mesh::Helpers::Policy.preferences[:source_confidence]).to have_key('llm_inference')
-      expect(Legion::Extensions::Mesh::Helpers::Policy.preferences[:source_confidence]['llm_inference']).to eq(0.65)
-    end
-
-    it 'maintains descending confidence order for all sources' do
-      conf = Legion::Extensions::Mesh::Helpers::Policy.preferences[:source_confidence]
-      expect(conf['explicit']).to be > conf['preference_learning']
-      expect(conf['preference_learning']).to be > conf['llm_inference']
-      expect(conf['llm_inference']).to be > conf['observation']
-      expect(conf['observation']).to be > conf['personality']
-      expect(conf['personality']).to be > conf['defaults']
+    it 'applies default weights to each supported source in descending order' do
+      sources = %w[explicit preference_learning llm_inference observation personality]
+      weights = sources.map do |source|
+        described_class.normalize_preference(domain: :tone, value: :formal, source: source).fetch(:confidence)
+      end
+      expect(weights).to eq([1.0, 0.75, 0.65, 0.55, 0.4])
+      expect(weights.each_cons(2).all? { |a, b| a > b }).to be(true)
+      expect(weights.last).to be_positive
+      expect(described_class.normalize_preference(domain: :tone, value: :formal, source: :defaults)).to be_nil
     end
   end
 end

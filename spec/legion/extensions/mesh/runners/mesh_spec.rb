@@ -27,10 +27,10 @@ RSpec.describe Legion::Extensions::Mesh::Runners::Mesh do
     it 'publishes mesh departure signal when transport available' do
       client.register(agent_id: 'agent-1', capabilities: [:search])
 
-      mock_msg = instance_double('MeshDeparture', publish: nil)
-      stub_const('Legion::Extensions::Mesh::Transport::Messages::MeshDeparture', class_double('MeshDeparture', new: mock_msg))
+      mock_msg = instance_double(Legion::Extensions::Mesh::Transport::Messages::MeshDeparture, publish: nil)
+      allow(Legion::Extensions::Mesh::Transport::Messages::MeshDeparture).to receive(:new).and_return(mock_msg)
 
-      client.unregister(agent_id: 'agent-1')
+      Legion::Settings.with_overlay({ transport: { connected: true } }) { client.unregister(agent_id: 'agent-1') }
       expect(mock_msg).to have_received(:publish)
     end
 

@@ -43,7 +43,9 @@ Legion::Extensions::Mesh::Runners::Mesh.register(
 
 ### Heartbeats
 
-The startup heartbeat registers the daemon's own `client.name` if it is absent.
+The startup heartbeat registers `extensions.mesh.client_name` if it is absent
+from the registry. The same identity names the preference queue, sets the
+sender field of outgoing gossip and identifies returning local registrations.
 Set `extensions.mesh.capabilities` to an array of capability names to advertise on
 first registration. The default is empty. Later heartbeats retain the registered
 capabilities and endpoint. Unknown peers must register or arrive through gossip.
@@ -107,25 +109,39 @@ Legion::Extensions::Mesh::Runners::Mesh.unregister(agent_id: "agent-42")
 # => { unregistered: true }
 ```
 
-When an agent unregisters, a departure signal is published to the `node` exchange (routing key `mesh.departure`). Downstream consumers such as `lex-apollo` can use this to detect knowledge vulnerability when sole capability experts leave.
+When an agent unregisters with transport connected, Mesh publishes `mesh.departure`
+on `amq.fanout`. Downstream consumers such as `lex-apollo` can use this to
+detect when a sole capability expert leaves.
 
 ### Preference Exchange
 
 Agents can query a peer's communication preferences over AMQP. Queries return defaults immediately. A matching response can populate a short-lived peer cache. Replies from this agent contain public defaults only. Agent IDs never select a human's local profile.
 
 ```ruby
-require 'legion/extensions/mesh/client'
+require 'legion/extensions/mesh'
 
-client = Legion::Extensions::Mesh::Client.new
-reply = client.query_preferences(target_agent_id: "agent-42")
+reply = Legion::Extensions::Mesh::Runners::Preferences.query_preferences(target_agent_id: "agent-42")
 reply[:source] # => :pending for a configured peer query, :local_default when unavailable
 ```
 
-On **LegionIO 1.9.52**, configure `extensions.mesh.client_name` to match the active
-`client.name` before loading Mesh. Update the setting if the queue identity changes.
-Hosts that synchronize both settings can supply the value automatically. Without
-a configured identity and connected transport, Mesh returns the public defaults
-and sends no preference query. A pending request still needs a matching peer reply.
+A host with `Legion::Identity::Resolver.sync_mesh_client!` supplies
+`extensions.mesh.client_name` from the active `client.name`. For standalone
+clients or older hosts such as LegionIO 1.9.52, configure
+`extensions.mesh.client_name` explicitly before starting Mesh. Restart the
+listener after changing an established queue's identity.
+
+The exclusive preference queue binds to the `agent` exchange with the exact
+key `agent.<client_name>.preferences`. Without an identity or transport, Mesh
+returns public defaults and publishes nothing. A rejected publication also
+returns defaults and releases the pending callback. An accepted request still
+needs a matching peer reply before its deadline. A hosted listener resolves
+requests made through the runner module. Each standalone
+`Legion::Extensions::Mesh::Client` owns its own pending requests, so direct
+callers must dispatch the reply to the same client.
+
+When available, the optional Social trust runner checks its shared observations
+before answering. A failed lookup or a score below the threshold denies the
+request. A genuinely unknown requester can receive public defaults.
 
 ### Local communication preferences
 
@@ -159,9 +175,12 @@ The result contains `preferences` by domain and the remaining `recall` data. Evi
 
 ## Deployment settings
 
-Configure Mesh under `extensions.mesh`. A standalone client and a hosted runner
-both use `Legion::Extensions::Mesh.default_settings` for omitted values. For example,
-this partial configuration shortens peer lookups while retaining the other defaults.
+Configure Mesh under `extensions.mesh`. Move any existing `mesh.gossip`,
+`mesh.delegation` and `mesh.trusted_peers` keys under that namespace.
+Standalone clients and helpers register the same defaults as hosted runners
+with `legion-settings` before discovery. Partial overrides survive reloads
+and leave sibling extensions unchanged. This example shortens peer lookups
+while retaining the other defaults.
 
 ```json
 {
@@ -182,6 +201,12 @@ this partial configuration shortens peer lookups while retaining the other defau
 
 | Key below `extensions.mesh` | Default | Behavior |
 |---|---|---|
+| `client_name` | `nil` | Local identity for heartbeat, gossip and the preference queue. |
+| `capabilities` | `[]` | Capability names to advertise on initial local registration. |
+| `gossip.max_peers_per_message` | 100 | Maximum number of registrations in a peer snapshot. |
+| `delegation.max_depth`, `delegation.max_active_per_agent` | 3, 10 | Limits for delegation and task requests. Zero prevents new admissions. |
+| `trusted_peers` | `[]` | Peer records with `org_id`, `public_key` and optional `rate_limit` for signed peer messages. |
+| `peer_rate_limit` | 100 | Messages per minute for a peer without a specific limit. |
 | `preferences.query_ttl` | 5 seconds | A pending request keeps its deadline from registration. An explicit `ttl:` applies to that request. |
 | `preferences.cache_ttl` | 3,600 seconds | Limits storage of a sanitized peer response in the local cache or in memory. |
 | `preferences.lookup_ttl` | 3,600 seconds | Limits the age of a usable response. The shorter of the storage and lookup lifetimes wins. A later increase cannot revive an expired response. |
@@ -192,7 +217,8 @@ this partial configuration shortens peer lookups while retaining the other defau
 | `gaia_router.max_pending` | 128 | Allows 1–128 outstanding single-use proofs per Lite receiver. A lower limit defers new admissions until slots are free. |
 | `intervals.heartbeat`, `intervals.gossip`, `intervals.pending_expiry`, `intervals.silence_watchdog` | 10, 15, 30, 15 seconds | The host reads each interval when it creates the timer. Restart the actors to apply a new interval. |
 
-Durations and capacities in settings use positive whole numbers. A score must be
+Timer intervals, preference lifetimes and bounded capacities use positive whole
+numbers. A score must be
 finite, greater than zero and at most one. Invalid policy raises `ArgumentError`.
 A shorter event window applies to new admissions. Mesh retains only bounded
 fingerprints for earlier replay checks, including after a counter is evicted.
@@ -302,6 +328,13 @@ The hosted check uses the real extension loader and subscription pool. It
 checks literal actor registration and private route exclusion, then runs the
 same delivery, replay, channel recovery and shutdown cases as the standalone
 suite. It uses only in-process transport.
+
+Hosts with identity synchronization and the Lite subscription metadata fix
+can also run a complete local heartbeat, gossip relay and preference round trip.
+
+```bash
+LEGION_MODE=lite LEGION_DNS_BOOTSTRAP=false bundle exec ruby spec/fixtures/mesh_delivery.rb
+```
 
 ## License
 

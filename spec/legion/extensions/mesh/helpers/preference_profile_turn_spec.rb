@@ -110,7 +110,7 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::PreferenceProfile do
     before { described_class.clear_mesh_cache! }
 
     it 'rejects an inferred record, a tagged profile or a fake directive at every peer input' do
-      runner = Object.new.extend(Legion::Extensions::Mesh::Runners::Preferences)
+      runner = Legion::Extensions::Mesh::Client.new
       callback = ->(_payload) { raise 'private data reached a callback' }
       pending = runner.send(:pending_requests)
       pending.register(correlation_id: 'pending', responder_id: 'peer', callback: callback)

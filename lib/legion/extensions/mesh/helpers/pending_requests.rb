@@ -1,12 +1,14 @@
 # frozen_string_literal: true
 
-require 'legion/extensions/mesh/helpers/policy'
+require 'legion/extensions/mesh/helpers/validation'
 
 module Legion
   module Extensions
     module Mesh
       module Helpers
         class PendingRequests
+          include Legion::Settings::Helper
+
           def initialize(default_ttl: nil, **)
             @default_ttl = default_ttl
             @requests = {}
@@ -15,7 +17,10 @@ module Legion
 
           def register(correlation_id:, callback:, ttl: nil, responder_id: nil, **)
             duration = ttl.nil? ? @default_ttl : ttl
-            duration = Legion::Extensions::Mesh::Helpers::Policy.preferences[:query_ttl] if duration.nil?
+            if duration.nil?
+              duration = settings[:preferences][:query_ttl]
+              Legion::Extensions::Mesh::Helpers::Validation.validate_duration!(value: duration, key: :query_ttl)
+            end
             unless duration.is_a?(Numeric) && duration.real? && duration.finite? && !duration.negative?
               raise ArgumentError, 'request ttl must be a finite nonnegative number'
             end
@@ -46,15 +51,19 @@ module Legion
             true
           end
 
+          def cancel!(correlation_id:, **)
+            @mutex.synchronize { !@requests.delete(correlation_id).nil? }
+          end
+
           def pending?(correlation_id:, **)
             @mutex.synchronize { @requests.key?(correlation_id) }
           end
 
-          def pending_count
+          def pending_count(**)
             @mutex.synchronize { @requests.size }
           end
 
-          def expire
+          def expire(**)
             now = Time.now
             expired = []
             @mutex.synchronize do

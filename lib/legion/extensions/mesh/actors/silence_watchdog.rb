@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require 'legion/extensions/mesh/helpers/policy'
+require 'legion/extensions/mesh/helpers/validation'
 
 module Legion
   module Extensions
@@ -16,7 +16,9 @@ module Legion
           end
 
           def time(**)
-            Legion::Extensions::Mesh::Helpers::Policy.interval(actor: :silence_watchdog)
+            seconds = settings[:intervals][:silence_watchdog]
+            Legion::Extensions::Mesh::Helpers::Validation.validate_duration!(value: seconds, key: :silence_watchdog)
+            seconds
           end
 
           def use_runner?

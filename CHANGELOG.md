@@ -5,6 +5,9 @@
 ## [0.4.12] - 2026-12-18
 
 ### Fixed
+- Register Mesh defaults once for standalone and pre-discovery use. Read timers, GAIA limits, preferences, trusted peers, delegation and gossip through `extensions.mesh`, including after settings reloads. Move former top-level `mesh` overrides there.
+- Use the host-supplied `extensions.mesh.client_name` for heartbeat registration, local gossip ownership and the exclusive preference queue. Bind preferences on the `agent` exchange and retire callbacks when publishing fails.
+- Consult the active Social trust map, Self personality and scoped Memory runner. Reject unavailable trust results and peer signatures whose payload disagrees with the signed bytes.
 - Ignore relayed copies of a known local registration at the same or an older generation, including stale copies from before restart. Keep the local record authoritative and report conflicting owners, unknown local claims and unexplained newer generations.
 - Register the configured local node on its first heartbeat. Preserve registrations on later ticks, reject unknown peers and prevent gossip from claiming the local ID. Optional `extensions.mesh.capabilities` lists the capabilities to advertise at registration and defaults to an empty array.
 

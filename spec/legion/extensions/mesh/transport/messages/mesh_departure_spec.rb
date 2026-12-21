@@ -2,26 +2,6 @@
 
 require 'spec_helper'
 
-unless defined?(Legion::Transport::Message)
-  module Legion
-    module Transport
-      class Message
-        def initialize(**options)
-          @options = options
-        end
-      end
-    end
-  end
-end
-
-unless defined?(Legion::Transport::Exchange)
-  module Legion
-    module Transport
-      class Exchange; end # rubocop:disable Lint/EmptyClass
-    end
-  end
-end
-
 require 'legion/extensions/mesh/transport/exchanges/fanout'
 require 'legion/extensions/mesh/transport/messages/mesh_departure'
 

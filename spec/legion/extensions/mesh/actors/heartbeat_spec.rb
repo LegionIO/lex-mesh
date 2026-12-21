@@ -7,8 +7,8 @@ RSpec.describe Legion::Extensions::Mesh::Actor::Heartbeat do
   subject(:actor) { described_class.allocate }
 
   it 'registers the local node once, then advertises its capabilities to gossip and routing' do
-    runner = Object.new.extend(actor.runner_class)
-    config = { client: { name: 'local' }, extensions: { mesh: { capabilities: %w[search search] } } }
+    runner = Legion::Extensions::Mesh::Client.new
+    config = { extensions: { mesh: { client_name: 'local', capabilities: %w[search search] } } }
     Legion::Settings.with_overlay(config) do
       2.times { expect(runner.public_send(actor.runner_function, **actor.args)).to eq(alive: true) }
       expect(runner.find_agents(capability: :search)).to eq(agents: ['local'], count: 1)
@@ -21,8 +21,8 @@ RSpec.describe Legion::Extensions::Mesh::Actor::Heartbeat do
   end
 
   it 'does not enroll unknown peer IDs or a blank client name' do
-    runner = Object.new.extend(actor.runner_class)
-    Legion::Settings.with_overlay({ client: { name: '' } }) do
+    runner = Legion::Extensions::Mesh::Client.new
+    Legion::Settings.with_overlay({ extensions: { mesh: { client_name: '' } } }) do
       expect(runner.public_send(actor.runner_function, **actor.args)).to eq(error: :not_registered)
     end
     expect(runner.heartbeat(agent_id: 'unknown-peer')).to eq(error: :not_registered)
@@ -30,7 +30,7 @@ RSpec.describe Legion::Extensions::Mesh::Actor::Heartbeat do
   end
 
   it 'retains an existing registration and isolates standalone clients' do
-    runner = Object.new.extend(actor.runner_class)
+    runner = Legion::Extensions::Mesh::Client.new
     id = actor.args.fetch(:agent_id)
     runner.register(agent_id: id, capabilities: [:review], endpoint: 'local-endpoint')
     registered = runner.send(:mesh_registry).agents.fetch(id)
@@ -41,7 +41,7 @@ RSpec.describe Legion::Extensions::Mesh::Actor::Heartbeat do
   end
 
   it 'does not allow gossip to take the local heartbeat identity' do
-    runner = Object.new.extend(actor.runner_class)
+    runner = Legion::Extensions::Mesh::Client.new
     id = actor.args.fetch(:agent_id)
     peer = { agent_id: id, node: 'other-node', generation: 99, capabilities: [:foreign] }
     expect(runner.merge_gossip(incoming_peers: [peer], sender: 'other-node')).to include(merged: 0, conflicts: 1)
@@ -92,10 +92,12 @@ RSpec.describe Legion::Extensions::Mesh::Actor::Heartbeat do
   end
 
   describe '#args' do
-    it 'returns a hash with agent_id from Legion::Settings' do
-      settings = { client: { name: 'test-agent' } }
-      stub_const('Legion::Settings', settings)
-      expect(actor.args).to eq({ agent_id: 'test-agent' })
+    it 'uses the live Mesh identity on every heartbeat, including identity changes' do
+      expect(actor.args).to eq(agent_id: 'test-agent')
+      Legion::Settings.with_overlay({ extensions: { mesh: { client_name: 'updated-agent' } } }) do
+        expect(actor.args).to eq(agent_id: 'updated-agent')
+      end
+      expect(actor.args).to eq(agent_id: 'test-agent')
     end
   end
 end

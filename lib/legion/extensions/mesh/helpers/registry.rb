@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require 'monitor'
-require 'legion/settings/helper'
+require 'legion/extensions/mesh/helpers/topology'
 require 'legion/extensions/mesh/settings'
 
 module Legion
@@ -13,7 +13,7 @@ module Legion
 
           attr_reader :agents, :capabilities, :messages
 
-          def initialize
+          def initialize(**)
             @agents = {}
             @membership_lock = Monitor.new
             @capabilities = Hash.new { |h, k| h[k] = [] }
@@ -31,7 +31,7 @@ module Legion
                 capabilities:  capabilities,
                 endpoint:      endpoint,
                 source:        source,
-                node:          node || local_node_name,
+                node:          node.nil? ? settings[:client_name] : node,
                 generation:    previous ? previous[:generation] + 1 : 1,
                 registered_at: Time.now.utc,
                 last_seen:     Time.now.utc,
@@ -55,9 +55,9 @@ module Legion
             @membership_lock.synchronize do
               agent = @agents[agent_id]
               unless agent
-                return unless agent_id.is_a?(String) && !agent_id.strip.empty? && agent_id == local_node_name
+                return unless agent_id.is_a?(String) && !agent_id.strip.empty? && agent_id == settings[:client_name]
 
-                names = settings.fetch(:capabilities) { Legion::Extensions::Mesh.default_settings.fetch(:capabilities) }
+                names = settings[:capabilities]
                 unless names.is_a?(Array) && names.all? { |name| (name.is_a?(String) || name.is_a?(Symbol)) && !name.to_s.strip.empty? }
                   raise ArgumentError, 'extensions.mesh.capabilities must be an array of capability names'
                 end
@@ -78,8 +78,8 @@ module Legion
             end
           end
 
-          def route_message(from:, to: nil, capability: nil, pattern: :unicast, payload: {}, hops: 0)
-            if hops >= Topology::MAX_HOPS
+          def route_message(from:, to: nil, capability: nil, pattern: :unicast, payload: {}, hops: 0, **)
+            if hops >= Legion::Extensions::Mesh::Helpers::Topology::MAX_HOPS
               return { from: from, to: to, capability: capability, pattern: pattern,
                        payload: payload, hops: hops, at: Time.now.utc,
                        delivered_to: [], rejected: :max_hops_exceeded }
@@ -117,22 +117,16 @@ module Legion
             expired
           end
 
-          def online_agents
-            @agents.values.select { |a| a[:status] == :online }
+          def online_agents(**)
+            all_agents.select { |a| a[:status] == :online }
           end
 
-          def all_agents
-            @agents.values
+          def all_agents(**)
+            @membership_lock.synchronize { @agents.values }
           end
 
-          def count
-            @agents.size
-          end
-
-          private
-
-          def local_node_name(**)
-            Legion::Settings.dig(:client, :name)
+          def count(**)
+            @membership_lock.synchronize { @agents.size }
           end
         end
       end

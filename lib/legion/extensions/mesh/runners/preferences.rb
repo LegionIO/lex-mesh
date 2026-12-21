@@ -4,7 +4,7 @@ require 'securerandom'
 require 'legion/settings/helper'
 require 'legion/transport'
 require 'legion/extensions/mesh/helpers/pending_requests'
-require 'legion/extensions/mesh/helpers/policy'
+require 'legion/extensions/mesh/helpers/validation'
 require 'legion/extensions/mesh/helpers/preference_profile'
 require 'legion/extensions/mesh/transport/messages/preference_query'
 require 'legion/extensions/mesh/transport/messages/preference_response'
@@ -16,8 +16,7 @@ module Legion
         module Preferences
           include Legion::Settings::Helper
           include Legion::Transport::Helper
-          include Legion::Extensions::Helpers::Lex if Legion::Extensions.const_defined?(:Helpers, false) &&
-                                                      Legion::Extensions::Helpers.const_defined?(:Lex, false)
+          extend self
 
           def query_preferences(target_agent_id:, domains: nil, callback: nil, ttl: nil, **)
             default_profile = Legion::Extensions::Mesh::Helpers::PreferenceProfile.default_profile
@@ -31,20 +30,25 @@ module Legion
             cb = callback || default_preference_callback(target_agent_id: target_agent_id)
             pending_requests.register(correlation_id: correlation_id, callback: cb, ttl: ttl, responder_id: target_agent_id)
 
-            publish_preference_query(
+            publication = publish_preference_query(
               client_name:     client_name,
               target_agent_id: target_agent_id,
               correlation_id:  correlation_id,
               domains:         domains
             )
 
+            accepted = publication.is_a?(Hash) && publication[:accepted] == true && publication[:status] == :accepted
+            return { success: true, source: :local_default, profile: default_profile, error: :query_failed } unless accepted
+
             { success: true, source: :pending, correlation_id: correlation_id, profile: default_profile }
-          rescue IOError, SystemCallError, RuntimeError => e
+          rescue IOError, SystemCallError, RuntimeError, Timeout::Error, Legion::Transport::EncryptionNotReady, Legion::Transport::PayloadTooLarge => e
             raise if e.is_a?(FrozenError)
 
             error = Legion::Extensions::Mesh::Helpers::PreferenceProfile.diagnostic(exception: e)
             handle_exception(error, level: :warn, operation: :query_preferences)
             { success: true, source: :local_default, profile: default_profile, error: :query_failed }
+          ensure
+            pending_requests.cancel!(correlation_id: correlation_id) if correlation_id && !accepted
           end
 
           def handle_preference_query(requesting_agent_id: nil, **)
@@ -119,9 +123,10 @@ module Legion
               target_agent_id:     msg[:requesting_agent_id],
               responding_agent_id: client_name,
               profile:             profile[:profile],
-              correlation_id:      msg[:correlation_id]
+              correlation_id:      msg[:correlation_id],
+              spool:               false
             ).publish
-          rescue IOError, SystemCallError, RuntimeError => e
+          rescue IOError, SystemCallError, RuntimeError, Timeout::Error, Legion::Transport::EncryptionNotReady, Legion::Transport::PayloadTooLarge => e
             raise if e.is_a?(FrozenError)
 
             error = Legion::Extensions::Mesh::Helpers::PreferenceProfile.diagnostic(exception: e)
@@ -134,7 +139,9 @@ module Legion
               requesting_agent_id: client_name,
               domains:             Legion::Extensions::Mesh::Helpers::PreferenceProfile.peer_domains(domains: domains),
               reply_to:            "agent.#{client_name}.preferences",
-              correlation_id:      correlation_id
+              correlation_id:      correlation_id,
+              mandatory:           true,
+              spool:               false
             ).publish
           end
 
@@ -150,14 +157,19 @@ module Legion
           end
 
           def check_requester_trust(agent_id)
-            evaluator = Object.new.extend(Legion::Extensions::Agentic::Social::Trust::Runners::Trust)
-            result = evaluator.get_trust(agent_id: agent_id, domain: :general)
+            # Read the provider's shared trust map, including observations from previous calls.
+            result = Legion::Extensions::Agentic::Social::Trust::Runners::Trust.get_trust(agent_id: agent_id, domain: :general)
 
-            return :allowed unless result[:found] # rubocop:disable Legion/Extension/RunnerReturnHash
-
-            composite = result.dig(:trust, :composite) || 0.0
-            threshold = Legion::Extensions::Mesh::Helpers::Policy.preferences[:trust_threshold]
-            composite >= threshold ? :allowed : :denied
+            if !result.is_a?(Hash) || result[:error] || result[:success] == false
+              :denied
+            elsif result[:found] == false
+              :allowed
+            else
+              composite = result[:trust][:composite] if result[:found] == true && result[:trust].is_a?(Hash)
+              preferences = settings[:preferences]
+              Legion::Extensions::Mesh::Helpers::Validation.validate_preferences!(preferences: preferences)
+              composite.is_a?(Numeric) && composite.real? && composite.finite? && composite >= preferences[:trust_threshold] ? :allowed : :denied
+            end
           rescue IOError, SystemCallError, RuntimeError => e
             raise if e.is_a?(FrozenError)
 

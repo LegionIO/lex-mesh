@@ -1,18 +1,15 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require 'legion/extensions/mesh/helpers/policy'
+require 'open3'
+require 'legion/extensions/mesh/settings'
 require 'legion/extensions/mesh/actors/heartbeat'
 require 'legion/extensions/mesh/actors/gossip'
 require 'legion/extensions/mesh/actors/pending_expiry'
 require 'legion/extensions/mesh/actors/silence_watchdog'
 
-RSpec.describe Legion::Extensions::Mesh::Helpers::Policy do
+RSpec.describe Legion::Extensions::Mesh do
   let(:profile) { Legion::Extensions::Mesh::Helpers::PreferenceProfile }
-
-  def configure(**options, &)
-    Legion::Settings.with_overlay({ extensions: { mesh: options } }, &)
-  end
 
   def observe(owner:, event:, agent: 'agent-a', **)
     profile.update_from_observation(owner_id: owner, agent_id: agent, signals: { observed_exchange_id: event })[:updated]
@@ -32,6 +29,37 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Policy do
     profile.clear_observations!
   end
 
+  it 'loads standalone profile and client defaults before host discovery and replays them on reload' do
+    env = { 'LEGION_MODE' => 'lite', 'LEGION_DNS_BOOTSTRAP' => 'false' }
+    messages, status = Open3.capture2e(env, RbConfig.ruby, '-Ilib', 'spec/fixtures/standalone_settings.rb')
+    expect(status.success?).to be(true), messages
+  end
+
+  it 'isolates simultaneous overrides and keeps settings outside the Mesh namespace untouched' do
+    values = %i[formal casual].map do |tone|
+      Thread.new do
+        config = { extensions: { mesh: { preferences: { defaults: { tone: tone } } }, other: { preferences: { defaults: { tone: :concise } } } } }
+        Legion::Settings.with_overlay(config) { profile.default_profile[:tone] }
+      end
+    end
+    expect(values.map(&:value)).to eq(%i[formal casual])
+    expect(profile.default_profile[:tone]).to eq(:professional)
+  end
+
+  it 'honors live delegation limits through both task and delegation runners' do
+    client = Legion::Extensions::Mesh::Client.new
+    client.register(agent_id: 'target')
+    expect(client.delegate(from: 'sender', to: 'target', task_context: 'one')).to include(success: true)
+    Legion::Settings.with_overlay({ extensions: { mesh: { delegation: { max_active_per_agent: 1 } } } }) do
+      expect(client.delegate(from: 'sender', to: 'target', task_context: 'two')).to include(error: :max_active_exceeded)
+      expect(client.request_task(from: 'sender', to: 'target', task: 'work', payload: {})).to include(reason: :max_active_exceeded)
+    end
+    Legion::Settings.with_overlay({ extensions: { mesh: { delegation: { max_depth: 0 } } } }) do
+      expect(client.delegate(from: 'sender', to: 'target', task_context: 'two')).to include(error: :max_depth_exceeded)
+    end
+    expect(client.delegate(from: 'sender', to: 'target', task_context: 'two')).to include(success: true)
+  end
+
   it 'keeps the deployment defaults independent across registrations' do
     defaults = Legion::Extensions::Mesh.default_settings
     expect(defaults[:preferences]).to include(max_tracked_owners: 512, max_recent_events: 64, cache_ttl: 3600,
@@ -43,7 +71,7 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Policy do
 
   it 'merges partial operator settings and accepts only typed public defaults' do
     config = { defaults: { format: 'markdown' }, source_confidence: { personality: 0.25 } }
-    configure(preferences: config) do
+    Legion::Settings.with_overlay({ extensions: { mesh: { preferences: config } } }) do
       expect(profile.default_profile).to include(format: :markdown, tone: :professional, sources: [:defaults])
       expect(profile.preference_instructions(profile: profile.default_profile)).to be_nil
       expect(profile.normalize_preference(domain: 'tone', value: :formal, source: 'personality')[:confidence]).to eq(0.25)
@@ -64,14 +92,13 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Policy do
                { source_confidence: { personality: Float::INFINITY } }, { source_confidence: { explicit: 0.6 } },
                { defaults: { custom: 'private data' } }, { defaults: { format: 'arbitrary instruction' } }]
     invalid.each do |options|
-      configure(preferences: options) { expect { profile.default_profile }.to raise_error(ArgumentError) }
+      Legion::Settings.with_overlay({ extensions: { mesh: { preferences: options } } }) { expect { profile.default_profile }.to raise_error(ArgumentError) }
     end
-    configure(gaia_router: { max_pending: 129 }) { expect { described_class.max_pending }.to raise_error(ArgumentError) }
-    configure(intervals: { heartbeat: 0 }) { expect { described_class.interval(actor: :heartbeat) }.to raise_error(ArgumentError) }
+    Legion::Settings.with_overlay({ extensions: { mesh: { intervals: { heartbeat: 0 } } } }) { expect { Legion::Extensions::Mesh::Actor::Heartbeat.allocate.time }.to raise_error(ArgumentError) }
   end
 
   it 'reads the four timer intervals through Mesh settings' do
-    configure(intervals: { heartbeat: 7, gossip: 11, pending_expiry: 25, silence_watchdog: 13 }) do
+    Legion::Settings.with_overlay({ extensions: { mesh: { intervals: { heartbeat: 7, gossip: 11, pending_expiry: 25, silence_watchdog: 13 } } } }) do
       expect(Legion::Extensions::Mesh::Actor::Heartbeat.allocate.time).to eq(7)
       expect(Legion::Extensions::Mesh::Actor::Gossip.allocate.time).to eq(11)
       expect(Legion::Extensions::Mesh::Actor::PendingExpiry.allocate.time).to eq(25)
@@ -83,7 +110,7 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Policy do
     seeds = [{ domain: 'tone', source: 'observation', value: 'casual' },
              { domain: 'tone', source: 'preference_learning', value: 'professional' }]
     expect(profile.for_turn(seeds: seeds).dig(:preferences, 'tone', :value)).to eq('professional')
-    configure(preferences: { source_confidence: { observation: 0.95 } }) do
+    Legion::Settings.with_overlay({ extensions: { mesh: { preferences: { source_confidence: { observation: 0.95 } } } } }) do
       expect(profile.for_turn(seeds: seeds).dig(:preferences, 'tone', :value)).to eq('casual')
       entries = [{ domain: 'tone', value: 'formal', source: 'explicit' }]
       expect(profile.for_turn(seeds: seeds, entries: entries).dig(:preferences, 'tone', :value)).to eq('formal')
@@ -91,7 +118,7 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Policy do
   end
 
   it 'honors the bounded query domain count without admitting private or invalid fields' do
-    configure(preferences: { max_query_domains: 3 }) do
+    Legion::Settings.with_overlay({ extensions: { mesh: { preferences: { max_query_domains: 3 } } } }) do
       expect(profile.peer_domains(domains: %i[verbosity private tone format])).to eq(%i[verbosity tone])
     end
   end
@@ -100,8 +127,8 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Policy do
     tracker = Legion::Extensions::Mesh::Helpers::PendingRequests.new
     start = Time.now
     allow(Time).to receive(:now).and_return(start)
-    configure(preferences: { query_ttl: 2 }) { tracker.register(correlation_id: 'old', responder_id: 'a', callback: nil) }
-    configure(preferences: { query_ttl: 20 }) do
+    Legion::Settings.with_overlay({ extensions: { mesh: { preferences: { query_ttl: 2 } } } }) { tracker.register(correlation_id: 'old', responder_id: 'a', callback: nil) }
+    Legion::Settings.with_overlay({ extensions: { mesh: { preferences: { query_ttl: 20 } } } }) do
       tracker.register(correlation_id: 'new', responder_id: 'a', callback: nil)
       allow(Time).to receive(:now).and_return(start + 2)
       expect(tracker.resolve(correlation_id: 'old', responder_id: 'a', result: {})).to be(false)
@@ -115,13 +142,13 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Policy do
     start = Time.now
     allow(Time).to receive(:now).and_return(start)
     allow(profile).to receive(:local_cache_connected?).and_return(false)
-    configure(preferences: { cache_ttl: 2, lookup_ttl: 15 }) { cache_reply(peer: 'cache') }
-    configure(preferences: { cache_ttl: 20, lookup_ttl: 3 }) { cache_reply(peer: 'lookup') }
+    Legion::Settings.with_overlay({ extensions: { mesh: { preferences: { cache_ttl: 2, lookup_ttl: 15 } } } }) { cache_reply(peer: 'cache') }
+    Legion::Settings.with_overlay({ extensions: { mesh: { preferences: { cache_ttl: 20, lookup_ttl: 3 } } } }) { cache_reply(peer: 'lookup') }
     cache_reply(peer: 'changed')
     allow(Time).to receive(:now).and_return(start + 3)
     expect(profile.cached_mesh_profile(agent_id: 'cache', ttl: 30)).to be_nil
     expect(profile.cached_mesh_profile(agent_id: 'lookup')).to be_nil
-    configure(preferences: { lookup_ttl: 2 }) { expect(profile.cached_mesh_profile(agent_id: 'changed')).to be_nil }
+    Legion::Settings.with_overlay({ extensions: { mesh: { preferences: { lookup_ttl: 2 } } } }) { expect(profile.cached_mesh_profile(agent_id: 'changed')).to be_nil }
     expect(profile.cached_mesh_profile(agent_id: 'changed')).to be_nil
   end
 
@@ -134,8 +161,8 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Policy do
     end
     allow(profile).to receive(:local_cache_delete) { |key| storage.delete(key) }
     allow(profile).to receive(:local_cache_get) { |key| storage.fetch(key) }
-    configure(preferences: { cache_ttl: 40 }) { %w[first second last].each { |peer| cache_reply(peer: peer) } }
-    configure(preferences: { max_tracked_owners: 1 }) do
+    Legion::Settings.with_overlay({ extensions: { mesh: { preferences: { cache_ttl: 40 } } } }) { %w[first second last].each { |peer| cache_reply(peer: peer) } }
+    Legion::Settings.with_overlay({ extensions: { mesh: { preferences: { max_tracked_owners: 1 } } } }) do
       expect(profile.cached_mesh_profile(agent_id: 'first')).to be_nil
       expect(profile.cached_mesh_profile(agent_id: 'last')).to eq(verbosity: :concise)
       expect(storage.size).to eq(1)
@@ -144,8 +171,8 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Policy do
   end
 
   it 'prevents a reduced count limit or shorter window from reviving an active replay' do
-    configure(preferences: { max_recent_events: 3 }) { expect(observe(owner: 'owner', event: 'first')).to be(true) }
-    configure(preferences: { max_recent_events: 1, max_tracked_owners: 1 }) do
+    Legion::Settings.with_overlay({ extensions: { mesh: { preferences: { max_recent_events: 3 } } } }) { expect(observe(owner: 'owner', event: 'first')).to be(true) }
+    Legion::Settings.with_overlay({ extensions: { mesh: { preferences: { max_recent_events: 1, max_tracked_owners: 1 } } } }) do
       expect(observe(owner: 'owner', event: 'second')).to be(true)
       expect(observe(owner: 'other', event: 'first')).to be(true)
       expect(profile.observation_counts(agent_id: 'agent-a')).to eq('other' => 1)

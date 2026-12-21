@@ -124,14 +124,14 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry do
     before { registry.register_agent('agent-1') }
 
     it 'serializes initial registration and repeated heartbeats without resetting the generation' do
-      name = Legion::Settings[:client][:name]
+      name = Legion::Settings[:extensions][:mesh][:client_name]
       threads = Array.new(8) { Thread.new { registry.heartbeat(name) } }
       expect(threads.map(&:value).sort).to eq((1..8).to_a)
       expect(registry.agents.fetch(name)).to include(generation: 8, node: name, status: :online)
     end
 
     it 'keeps the capability index accurate if explicit registration follows a startup heartbeat' do
-      name = Legion::Settings[:client][:name]
+      name = Legion::Settings[:extensions][:mesh][:client_name]
       Legion::Settings.with_overlay({ extensions: { mesh: { capabilities: %w[search review] } } }) do
         registry.heartbeat(name)
       end
@@ -142,7 +142,7 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry do
     end
 
     it 'rejects malformed capability settings without registering a partial record' do
-      name = Legion::Settings[:client][:name]
+      name = Legion::Settings[:extensions][:mesh][:client_name]
       Legion::Settings.with_overlay({ extensions: { mesh: { capabilities: [''] } } }) do
         expect { registry.heartbeat(name) }.to raise_error(ArgumentError, /capabilities/)
       end
