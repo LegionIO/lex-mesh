@@ -123,6 +123,32 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry do
   describe '#heartbeat' do
     before { registry.register_agent('agent-1') }
 
+    it 'serializes initial registration and repeated heartbeats without resetting the generation' do
+      name = Legion::Settings[:client][:name]
+      threads = Array.new(8) { Thread.new { registry.heartbeat(name) } }
+      expect(threads.map(&:value).sort).to eq((1..8).to_a)
+      expect(registry.agents.fetch(name)).to include(generation: 8, node: name, status: :online)
+    end
+
+    it 'keeps the capability index accurate if explicit registration follows a startup heartbeat' do
+      name = Legion::Settings[:client][:name]
+      Legion::Settings.with_overlay({ extensions: { mesh: { capabilities: %w[search review] } } }) do
+        registry.heartbeat(name)
+      end
+      registry.register_agent(name, capabilities: [:review], endpoint: 'updated')
+      expect(registry.find_by_capability(:search)).to be_empty
+      expect(registry.find_by_capability(:review).map { |a| a[:agent_id] }).to eq([name])
+      expect(registry.agents[name]).to include(endpoint: 'updated', generation: 2)
+    end
+
+    it 'rejects malformed capability settings without registering a partial record' do
+      name = Legion::Settings[:client][:name]
+      Legion::Settings.with_overlay({ extensions: { mesh: { capabilities: [''] } } }) do
+        expect { registry.heartbeat(name) }.to raise_error(ArgumentError, /capabilities/)
+      end
+      expect(registry.agents).not_to have_key(name)
+    end
+
     it 'updates last_seen to a recent UTC time' do
       before = Time.now.utc
       registry.heartbeat('agent-1')

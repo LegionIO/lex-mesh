@@ -43,6 +43,17 @@ Legion::Extensions::Mesh::Runners::Mesh.register(
 
 ### Heartbeats
 
+The startup heartbeat registers the daemon's own `client.name` if it is absent.
+Set `extensions.mesh.capabilities` to an array of capability names to advertise on
+first registration. The default is empty. Later heartbeats retain the registered
+capabilities and endpoint. Unknown peers must register or arrive through gossip.
+
+Gossip forwards the whole peer list. A returned copy of a known local record
+with the same owner and an equal or older generation is ignored. This also
+applies to copies last seen before the local node restarted. These copies never
+refresh local liveness. A conflicting owner, an unknown agent claiming the local
+node, or an unexplained newer generation still raises a conflict.
+
 ```ruby
 # Keep agent marked as online
 Legion::Extensions::Mesh::Runners::Mesh.heartbeat(agent_id: "agent-42")
@@ -257,7 +268,7 @@ Revoking a session prevents stale callbacks from reaching its replacement.
 
 | Actor | Default interval | What It Does |
 |-------|----------|--------------|
-| `Heartbeat` | Every 10s | Broadcasts this agent's heartbeat to keep presence alive |
+| `Heartbeat` | At startup, then every 10s | Registers this node locally and refreshes its liveness. Gossip broadcasts the peer list. |
 | `SilenceWatchdog` | Every 15s | Marks agents as `:offline` when last heartbeat exceeds `MESH_SILENCE_TIMEOUT` (30s) |
 | `Gossip` | Every 15s | Publishes peer snapshots through Core Runner using its `function` accessor |
 | `GossipListener` | Subscription | Merges incoming peer snapshots |

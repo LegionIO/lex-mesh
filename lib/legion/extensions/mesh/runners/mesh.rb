@@ -7,6 +7,9 @@ module Legion
     module Mesh
       module Runners
         module Mesh
+          REGISTRY_INIT_LOCK = Mutex.new
+          private_constant :REGISTRY_INIT_LOCK
+
           include Legion::Extensions::Helpers::Lex if Legion::Extensions.const_defined?(:Helpers, false) &&
                                                       Legion::Extensions::Helpers.const_defined?(:Lex, false)
 
@@ -92,24 +95,31 @@ module Legion
 
           def merge_gossip(incoming_peers:, sender: nil, **)
             registry = mesh_registry
+            local_node = local_node_name
             conflict_agents = []
             merged = 0
             incoming_peers.each do |raw_peer|
               peer = raw_peer.transform_keys(&:to_sym)
-              if peer[:node] == local_node_name
-                conflict_agents << peer[:agent_id] if sender && sender != local_node_name
+              current = registry.agents[peer[:agent_id]]
+              if peer[:node] == local_node || peer[:agent_id] == local_node || (current && current[:node] == local_node)
+                next if local_gossip_echo?(peer: peer, current: current, local_node: local_node)
+
+                conflict_agents << peer[:agent_id] if sender && sender != local_node
                 next
               end
               merged += 1 if upsert_remote_peer(peer, registry)
             end
 
             if conflict_agents.any?
-              publish_mesh_conflict(local_node: local_node_name, conflicting_node: sender,
+              publish_mesh_conflict(local_node: local_node, conflicting_node: sender,
                                     conflict_agents: conflict_agents)
             end
 
             { success: true, merged: merged, total_peers: incoming_peers.size, conflicts: conflict_agents.size }
+          rescue ArgumentError, NameError, TypeError, FrozenError => e
+            raise e
           rescue StandardError => e
+            handle_exception(e, level: :warn, operation: :merge_gossip)
             { success: false, reason: :error, message: e.message }
           end
 
@@ -123,6 +133,17 @@ module Legion
           end
 
           private
+
+          # Gossip carries the whole peer list. A relay can return a registration
+          # that originated here without claiming ownership of the agent.
+          def local_gossip_echo?(peer:, current:, local_node:, **)
+            same_owner = current && current[:node] == local_node && peer[:node] == local_node
+            generation = peer[:generation]
+            # Generation counters restart at one. Gossip timestamps have second precision.
+            same_owner && generation.is_a?(Integer) && generation.positive? &&
+              (generation <= current[:generation] ||
+                (peer[:last_seen] && parse_last_seen(peer[:last_seen]).to_i < current[:registered_at].to_i))
+          end
 
           def publish_mesh_departure(agent_id:, capabilities:)
             return unless defined?(Legion::Extensions::Mesh::Transport::Messages::MeshDeparture)
@@ -199,14 +220,14 @@ module Legion
             100
           end
 
-          def local_node_name
-            Legion::Settings[:client][:name]
-          rescue StandardError => _e
-            'unknown'
+          def local_node_name(**)
+            Legion::Settings.dig(:client, :name)
           end
 
-          def mesh_registry
-            @mesh_registry ||= Helpers::Registry.new # rubocop:disable Legion/Singleton/UseInstance
+          def mesh_registry(**)
+            @mesh_registry || REGISTRY_INIT_LOCK.synchronize do
+              @mesh_registry ||= Legion::Extensions::Mesh::Helpers::Registry.new # rubocop:disable Legion/Singleton/UseInstance
+            end
           end
 
           def peer_table

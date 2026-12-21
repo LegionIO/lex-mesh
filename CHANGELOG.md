@@ -4,6 +4,10 @@
 
 ## [0.4.12] - 2026-12-18
 
+### Fixed
+- Ignore relayed copies of a known local registration at the same or an older generation, including stale copies from before restart. Keep the local record authoritative and report conflicting owners, unknown local claims and unexplained newer generations.
+- Register the configured local node on its first heartbeat. Preserve registrations on later ticks, reject unknown peers and prevent gossip from claiming the local ID. Optional `extensions.mesh.capabilities` lists the capabilities to advertise at registration and defaults to an empty array.
+
 ### Added
 - Configure preference defaults, source weights, trust, peer query and cache lifetimes, index sizes, Lite delivery capacity and actor intervals under `extensions.mesh`. Standalone and hosted reads merge partial settings using `legion-settings` 1.4.5 or later.
 - Keep outstanding requests, delivery proofs and scoped event replay checks valid across changes in capacity. Increasing cache lifetimes cannot revive expired replies.
