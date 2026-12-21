@@ -12,15 +12,19 @@ module Legion
 
       def self.default_settings(**)
         {
-          client_name:     nil,
-          capabilities:    [],
-          trusted_peers:   [],
-          peer_rate_limit: 100,
-          delegation:      { max_depth: 3, max_active_per_agent: 10 },
-          gossip:          { max_peers_per_message: 100 },
-          gaia_router:     { signing_key_id: nil, router_fingerprint: nil, worker_fingerprints: {}, max_pending: MAX_LOCAL_PROOFS },
-          intervals:       { heartbeat: 10, gossip: 15, pending_expiry: 30, silence_watchdog: 15 },
-          preferences:     PREFERENCE_LIMITS.merge(
+          client_name:      nil,
+          capabilities:     [],
+          trusted_peers:    [],
+          peer_rate_limit:  100,
+          peer_rate_window: 60,
+          silence_timeout:  30,
+          task_request:     { timeout: 30 },
+          routing:          { max_hops: 3, message_history_limit: 1000 },
+          delegation:       { max_depth: 3, max_active_per_agent: 10 },
+          gossip:           { max_peers_per_message: 100, peer_ttl: 60 },
+          gaia_router:      { signing_key_id: nil, router_fingerprint: nil, worker_fingerprints: {}, max_pending: MAX_LOCAL_PROOFS },
+          intervals:        { heartbeat: 10, gossip: 15, pending_expiry: 30, silence_watchdog: 15 },
+          preferences:      PREFERENCE_LIMITS.merge(
             cache_ttl: 3600, lookup_ttl: 3600, query_ttl: 5, trust_threshold: 0.3,
             defaults: { verbosity: :normal, tone: :professional, format: :structured, technical_depth: :moderate },
             source_confidence: { explicit: 1.0, preference_learning: 0.75, llm_inference: 0.65, observation: 0.55, personality: 0.4 }

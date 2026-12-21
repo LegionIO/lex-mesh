@@ -1,8 +1,7 @@
 # frozen_string_literal: true
 
 require 'monitor'
-require 'legion/extensions/mesh/helpers/topology'
-require 'legion/extensions/mesh/settings'
+require 'legion/extensions/mesh/helpers/validation'
 
 module Legion
   module Extensions
@@ -11,7 +10,7 @@ module Legion
         class Registry
           include Legion::Settings::Helper
 
-          attr_reader :agents, :capabilities, :messages
+          attr_reader :agents, :capabilities
 
           def initialize(**)
             @agents = {}
@@ -79,7 +78,10 @@ module Legion
           end
 
           def route_message(from:, to: nil, capability: nil, pattern: :unicast, payload: {}, hops: 0, **)
-            if hops >= Legion::Extensions::Mesh::Helpers::Topology::MAX_HOPS
+            routing = settings[:routing]
+            Legion::Extensions::Mesh::Helpers::Validation.validate_count!(value: hops, key: :hops)
+            Legion::Extensions::Mesh::Helpers::Validation.validate_count!(value: routing[:max_hops], key: :max_hops)
+            if hops >= routing[:max_hops]
               return { from: from, to: to, capability: capability, pattern: pattern,
                        payload: payload, hops: hops, at: Time.now.utc,
                        delivered_to: [], rejected: :max_hops_exceeded }
@@ -98,12 +100,26 @@ module Legion
                       end
 
             msg[:delivered_to] = targets.map { |t| t[:agent_id] }
-            @messages << msg
-            @messages.shift while @messages.size > 1000
+            limit = routing[:message_history_limit]
+            Legion::Extensions::Mesh::Helpers::Validation.validate_count!(value: limit, key: :message_history_limit)
+            @membership_lock.synchronize do
+              @messages << msg
+              trim_history!(limit: limit)
+            end
             msg
           end
 
-          def expire_silent_agents(timeout: Legion::Extensions::Mesh::Helpers::Topology::MESH_SILENCE_TIMEOUT, **)
+          def messages(**)
+            limit = settings[:routing][:message_history_limit]
+            Legion::Extensions::Mesh::Helpers::Validation.validate_count!(value: limit, key: :message_history_limit)
+            @membership_lock.synchronize do
+              trim_history!(limit: limit)
+              @messages.dup
+            end
+          end
+
+          def expire_silent_agents(timeout: settings[:silence_timeout], **)
+            Legion::Extensions::Mesh::Helpers::Validation.validate_ttl!(value: timeout, key: :silence_timeout)
             cutoff = Time.now.utc - timeout
             expired = []
             @membership_lock.synchronize do
@@ -127,6 +143,12 @@ module Legion
 
           def count(**)
             @membership_lock.synchronize { @agents.size }
+          end
+
+          private
+
+          def trim_history!(limit:)
+            @messages.shift(@messages.size - limit) if @messages.size > limit
           end
         end
       end

@@ -3,6 +3,7 @@
 require 'time'
 require 'legion/transport'
 require 'legion/extensions/mesh/settings'
+require 'legion/extensions/mesh/helpers/topology'
 require 'legion/extensions/mesh/helpers/registry'
 require 'legion/extensions/mesh/helpers/peer_table'
 require 'legion/extensions/mesh/transport/exchanges/fanout'
@@ -46,11 +47,13 @@ module Legion
             result ? { alive: true } : { error: :not_registered }
           end
 
-          def send_message(from:, to: nil, capability: nil, pattern: :unicast, payload: {}, **)
+          def send_message(from:, to: nil, capability: nil, pattern: :unicast, payload: {}, hops: 0, **)
             return { error: :invalid_pattern } unless Legion::Extensions::Mesh::Helpers::Topology.valid_pattern?(pattern)
 
             msg = mesh_registry.route_message(from: from, to: to, capability: capability,
-                                              pattern: pattern, payload: payload)
+                                              pattern: pattern, payload: payload, hops: hops)
+            return { sent: false, error: msg[:rejected], delivered_to: [], count: 0 } if msg[:rejected]
+
             count = msg[:delivered_to].size
             log.debug "[mesh] message: from=#{from} pattern=#{pattern} delivered=#{count} to=#{msg[:delivered_to].join(',')}"
             { sent: true, delivered_to: msg[:delivered_to], count: count }

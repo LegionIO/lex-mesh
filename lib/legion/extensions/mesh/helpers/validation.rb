@@ -26,6 +26,18 @@ module Legion
               raise ArgumentError, "extensions.mesh #{key} must be a positive integer in seconds"
             end
 
+            def validate_count!(value:, key:, **)
+              return if value.is_a?(Integer) && !value.negative?
+
+              raise ArgumentError, "extensions.mesh #{key} must be a nonnegative integer"
+            end
+
+            def validate_ttl!(value:, key:, **)
+              return if value.is_a?(Numeric) && value.real? && value.finite? && !value.negative?
+
+              raise ArgumentError, "#{key} must be a finite nonnegative number of seconds"
+            end
+
             def validate_capacity!(value:, key:, ceiling:, **)
               return if value.is_a?(Integer) && value.between?(1, ceiling)
 

@@ -50,7 +50,7 @@ Set `extensions.mesh.capabilities` to an array of capability names to advertise 
 first registration. The default is empty. Later heartbeats retain the registered
 capabilities and endpoint. Unknown peers must register or arrive through gossip.
 
-Gossip forwards the whole peer list. A returned copy of a known local record
+Gossip forwards up to `gossip.max_peers_per_message` registrations. A returned copy of a known local record
 with the same owner and an equal or older generation is ignored. This also
 applies to copies last seen before the local node restarted. These copies never
 refresh local liveness. A conflicting owner, an unknown agent claiming the local
@@ -63,6 +63,10 @@ Legion::Extensions::Mesh::Runners::Mesh.heartbeat(agent_id: "agent-42")
 ```
 
 ### Sending Messages
+
+Pass `hops:` when forwarding a message. Mesh rejects messages at or above
+`routing.max_hops` with `sent: false` and `error: :max_hops_exceeded`.
+Rejected messages never enter the local history.
 
 ```ruby
 # Unicast to specific agent
@@ -203,10 +207,16 @@ while retaining the other defaults.
 |---|---|---|
 | `client_name` | `nil` | Local identity for heartbeat, gossip and the preference queue. |
 | `capabilities` | `[]` | Capability names to advertise on initial local registration. |
+| `silence_timeout` | 30 seconds | The watchdog marks an agent offline when its last heartbeat is older than this limit. |
+| `routing.max_hops` | 3 | Rejects messages with this many hops or more. Zero blocks new messages and task requests. |
+| `routing.message_history_limit` | 1,000 | Keeps this many recent messages. Zero disables history. A lower limit trims history on the next read or delivery. |
+| `task_request.timeout` | 30 seconds | Applies to new tasks. An explicit `timeout:` takes precedence. Zero makes the request expire immediately. |
 | `gossip.max_peers_per_message` | 100 | Maximum number of registrations in a peer snapshot. |
+| `gossip.peer_ttl` | 60 seconds | Removes remote peers older than the current lifetime when publishing gossip. |
 | `delegation.max_depth`, `delegation.max_active_per_agent` | 3, 10 | Limits for delegation and task requests. Zero prevents new admissions. |
 | `trusted_peers` | `[]` | Peer records with `org_id`, `public_key` and optional `rate_limit` for signed peer messages. |
-| `peer_rate_limit` | 100 | Messages per minute for a peer without a specific limit. |
+| `peer_rate_limit` | 100 | Messages per window for a peer without a specific limit. |
+| `peer_rate_window` | 60 seconds | Time before a peer’s message counter resets. |
 | `preferences.query_ttl` | 5 seconds | A pending request keeps its deadline from registration. An explicit `ttl:` applies to that request. |
 | `preferences.cache_ttl` | 3,600 seconds | Limits storage of a sanitized peer response in the local cache or in memory. |
 | `preferences.lookup_ttl` | 3,600 seconds | Limits the age of a usable response. The shorter of the storage and lookup lifetimes wins. A later increase cannot revive an expired response. |
@@ -217,9 +227,11 @@ while retaining the other defaults.
 | `gaia_router.max_pending` | 128 | Allows 1–128 outstanding single-use proofs per Lite receiver. A lower limit defers new admissions until slots are free. |
 | `intervals.heartbeat`, `intervals.gossip`, `intervals.pending_expiry`, `intervals.silence_watchdog` | 10, 15, 30, 15 seconds | The host reads each interval when it creates the timer. Restart the actors to apply a new interval. |
 
-Timer intervals, preference lifetimes and bounded capacities use positive whole
-numbers. A score must be
-finite, greater than zero and at most one. Invalid policy raises `ArgumentError`.
+Timer intervals, the peer rate window, preference lifetimes and preference
+capacities use positive whole numbers. Hop counts, history limits and peer
+rate limits accept nonnegative integers. The silence timeout, gossip lifetime
+and task timeout accept finite nonnegative seconds. A score must be finite,
+greater than zero and at most one. Invalid policy raises `ArgumentError`.
 A shorter event window applies to new admissions. Mesh retains only bounded
 fingerprints for earlier replay checks, including after a counter is evicted.
 Erasure clears the corresponding owner's fingerprints.
@@ -295,7 +307,7 @@ Revoking a session prevents stale callbacks from reaching its replacement.
 | Actor | Default interval | What It Does |
 |-------|----------|--------------|
 | `Heartbeat` | At startup, then every 10s | Registers this node locally and refreshes its liveness. Gossip broadcasts the peer list. |
-| `SilenceWatchdog` | Every 15s | Marks agents as `:offline` when last heartbeat exceeds `MESH_SILENCE_TIMEOUT` (30s) |
+| `SilenceWatchdog` | Every 15s | Marks agents as `:offline` when the last heartbeat is older than `silence_timeout` |
 | `Gossip` | Every 15s | Publishes peer snapshots through Core Runner using its `function` accessor |
 | `GossipListener` | Subscription | Merges incoming peer snapshots |
 | `PreferenceListener` | Subscription | Dispatches incoming preference queries and responses |

@@ -65,6 +65,11 @@ RSpec.describe Legion::Extensions::Mesh do
     expect(defaults[:preferences]).to include(max_tracked_owners: 512, max_recent_events: 64, cache_ttl: 3600,
                                               lookup_ttl: 3600, query_ttl: 5, max_query_domains: 16, trust_threshold: 0.3)
     expect(defaults[:gaia_router][:max_pending]).to eq(128)
+    expect(defaults[:routing]).to eq(max_hops: 3, message_history_limit: 1000)
+    expect(defaults[:task_request][:timeout]).to eq(30)
+    expect(defaults[:silence_timeout]).to eq(30)
+    expect(defaults[:gossip][:peer_ttl]).to eq(60)
+    expect(defaults[:peer_rate_window]).to eq(60)
     defaults[:preferences][:source_confidence][:llm_inference] = 0.99
     expect(Legion::Extensions::Mesh.default_settings[:preferences][:source_confidence][:llm_inference]).to eq(0.65)
   end

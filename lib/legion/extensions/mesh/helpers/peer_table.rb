@@ -1,13 +1,15 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/mesh/helpers/validation'
+
 module Legion
   module Extensions
     module Mesh
       module Helpers
         class PeerTable
-          DEFAULT_TTL = 60 # seconds
+          include Legion::Settings::Helper
 
-          def initialize(ttl: DEFAULT_TTL)
+          def initialize(ttl: nil, **)
             @ttl = ttl
             @peers = {}
             @mutex = Mutex.new
@@ -27,8 +29,10 @@ module Legion
             @mutex.synchronize { @peers.dup }
           end
 
-          def expire
-            cutoff = Time.now.utc - @ttl
+          def expire(**)
+            ttl = @ttl.nil? ? settings[:gossip][:peer_ttl] : @ttl
+            Legion::Extensions::Mesh::Helpers::Validation.validate_ttl!(value: ttl, key: :peer_ttl)
+            cutoff = Time.now.utc - ttl
             expired = []
             @mutex.synchronize do
               @peers.each do |id, entry|

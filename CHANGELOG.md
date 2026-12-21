@@ -5,6 +5,8 @@
 ## [0.4.12] - 2026-12-18
 
 ### Fixed
+- Apply current Mesh settings to routing hop limits, message retention, heartbeat expiry, gossip peer lifetimes, task deadlines and peer rate windows. Forward the hop count through `send_message` and report rejected delivery without leaving a task pending.
+- Keep the positional `parse_preference_trace` call used by earlier GAIA partner models alongside keyword calls.
 - Register Mesh defaults once for standalone and pre-discovery use. Read timers, GAIA limits, preferences, trusted peers, delegation and gossip through `extensions.mesh`, including after settings reloads. Move former top-level `mesh` overrides there.
 - Use the host-supplied `extensions.mesh.client_name` for heartbeat registration, local gossip ownership and the exclusive preference queue. Bind preferences on the `agent` exchange and retire callbacks when publishing fails.
 - Consult the active Social trust map, Self personality and scoped Memory runner. Reject unavailable trust results and peer signatures whose payload disagrees with the signed bytes.

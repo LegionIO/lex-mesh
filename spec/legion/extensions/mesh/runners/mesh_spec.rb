@@ -42,6 +42,19 @@ RSpec.describe Legion::Extensions::Mesh::Runners::Mesh do
   end
 
   describe '#send_message' do
+    it 'forwards hop counts and refuses delivery at the configured limit' do
+      client.register(agent_id: 'agent-1')
+      Legion::Settings.with_overlay({ extensions: { mesh: { routing: { max_hops: 1 } } } }) do
+        expect(client.send_message(from: 'agent-2', to: 'agent-1', hops: 0)).to include(sent: true, count: 1)
+        expect(client.send_message(from: 'agent-2', to: 'agent-1', hops: 1, max_hops: 9)).to include(
+          sent: false, error: :max_hops_exceeded, delivered_to: [], count: 0
+        )
+        expect(client.mesh_status[:message_count]).to eq(1)
+        expect { client.send_message(from: 'agent-2', to: 'agent-1', hops: -1) }.to raise_error(ArgumentError, /hops/)
+      end
+      expect(client.send_message(from: 'agent-2', to: 'agent-1', hops: 1)).to include(sent: true, count: 1)
+    end
+
     it 'sends unicast message' do
       client.register(agent_id: 'agent-1')
       result = client.send_message(from: 'agent-2', to: 'agent-1', payload: { text: 'hello' })

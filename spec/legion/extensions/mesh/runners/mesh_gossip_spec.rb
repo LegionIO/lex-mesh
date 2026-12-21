@@ -161,6 +161,19 @@ RSpec.describe 'Gossip runner methods' do
       end
     end
 
+    it 'expires remote peers under a shorter live TTL without removing a local registration' do
+      subject.heartbeat(agent_id: 'local-node')
+      peers = [{ agent_id: 'peer', node: 'remote', generation: 1 }, { agent_id: 'local-node', node: 'local-node', generation: 1 }]
+      expect(subject.merge_gossip(incoming_peers: peers, sender: 'remote')).to include(merged: 1, conflicts: 0)
+      allow(Time).to receive(:now).and_return(Time.now + 5)
+      expect(subject.publish_gossip[:peers_broadcast]).to eq(2)
+      Legion::Settings.with_overlay({ extensions: { mesh: { gossip: { peer_ttl: 0 } } } }) do
+        expect(subject.publish_gossip[:peers_broadcast]).to eq(1)
+      end
+      expect(subject.heartbeat(agent_id: 'peer')).to eq(error: :not_registered)
+      expect(subject.heartbeat(agent_id: 'local-node')).to eq(alive: true)
+    end
+
     it 'returns success with peer count' do
       allow(subject).to receive(:publish_gossip_message)
       result = subject.publish_gossip

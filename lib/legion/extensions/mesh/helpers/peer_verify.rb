@@ -5,7 +5,7 @@ require 'concurrent/hash'
 require 'ed25519'
 require 'legion/json/helper'
 require 'legion/logging'
-require 'legion/extensions/mesh/settings'
+require 'legion/extensions/mesh/helpers/validation'
 
 module Legion
   module Extensions
@@ -53,11 +53,14 @@ module Legion
               peer = settings[:trusted_peers].find { |entry| entry[:org_id] == org_id }
               limit = settings[:peer_rate_limit]
               limit = peer[:rate_limit] if peer&.key?(:rate_limit)
+              window = settings[:peer_rate_window]
+              Legion::Extensions::Mesh::Helpers::Validation.validate_count!(value: limit, key: :peer_rate_limit)
+              Legion::Extensions::Mesh::Helpers::Validation.validate_duration!(value: window, key: :peer_rate_window)
 
               @counter_lock.synchronize do
                 now = Time.now.utc
                 counter = @counters[org_id]
-                @counters[org_id] = counter = { count: 0, window_start: now } if counter.nil? || now - counter[:window_start] > 60
+                @counters[org_id] = counter = { count: 0, window_start: now } if counter.nil? || now - counter[:window_start] > window
                 counter[:count] += 1
                 return { allowed: true, remaining: limit - counter[:count] } if counter[:count] <= limit
 

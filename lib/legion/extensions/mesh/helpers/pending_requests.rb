@@ -21,9 +21,7 @@ module Legion
               duration = settings[:preferences][:query_ttl]
               Legion::Extensions::Mesh::Helpers::Validation.validate_duration!(value: duration, key: :query_ttl)
             end
-            unless duration.is_a?(Numeric) && duration.real? && duration.finite? && !duration.negative?
-              raise ArgumentError, 'request ttl must be a finite nonnegative number'
-            end
+            Legion::Extensions::Mesh::Helpers::Validation.validate_ttl!(value: duration, key: :request_ttl)
 
             @mutex.synchronize do
               @requests[correlation_id] = {

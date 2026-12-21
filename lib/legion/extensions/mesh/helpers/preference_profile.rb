@@ -135,7 +135,8 @@ module Legion
               effective_preferences(owner_id: owner_id, agent_id: agent_id, runner: runner)
             end
 
-            def parse_preference_trace(trace:, **)
+            # Published GAIA partner models pass the trace positionally.
+            def parse_preference_trace(record = nil, trace: record, **)
               Legion::Extensions::Mesh::Helpers::PreferenceProfile::History.parse(trace: trace)&.slice(:domain, :value, :source, :confidence)
             end
 

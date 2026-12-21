@@ -79,6 +79,16 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::PeerVerify do
       expect(result[:error]).to eq(:rate_limited)
     end
 
+    it 'uses the live window while preserving the current count across changes' do
+      5.times { described_class.check_rate_limit('acme') }
+      allow(Time).to receive(:now).and_return(Time.now + 10)
+      expect(described_class.check_rate_limit('acme')[:allowed]).to be(false)
+      Legion::Settings.with_overlay({ extensions: { mesh: { peer_rate_window: 5 } } }) do
+        expect(described_class.check_rate_limit('acme')).to eq(allowed: true, remaining: 4)
+      end
+      expect(described_class.check_rate_limit('acme')).to eq(allowed: true, remaining: 3)
+    end
+
     it 'resets after window expires' do
       5.times { described_class.check_rate_limit('acme') }
       counters = described_class.instance_variable_get(:@counters)

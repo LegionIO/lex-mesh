@@ -2,6 +2,7 @@
 
 require 'securerandom'
 require 'legion/extensions/mesh/helpers/pending_requests'
+require 'legion/extensions/mesh/helpers/validation'
 require 'legion/extensions/mesh/helpers/delegation'
 require 'legion/extensions/mesh/helpers/registry'
 require 'legion/extensions/mesh/runners/mesh'
@@ -14,12 +15,17 @@ module Legion
           extend self
           include Legion::Extensions::Mesh::Runners::Mesh
 
-          DEFAULT_TIMEOUT = 30
-
-          def request_task(from:, to:, task:, payload:, timeout: DEFAULT_TIMEOUT, consent_level: :execute, **)
+          def request_task(from:, to:, task:, payload:, timeout: nil, consent_level: :execute, **)
             target_id = resolve_target(to)
             return { success: false, reason: :no_agent_found, requested: to } unless target_id
 
+            # Avoid retaining a delegation for each request while routing is disabled.
+            max_hops = settings[:routing][:max_hops]
+            Legion::Extensions::Mesh::Helpers::Validation.validate_count!(value: max_hops, key: :max_hops)
+            return { success: false, reason: :max_hops_exceeded } if max_hops.zero?
+
+            timeout = settings[:task_request][:timeout] if timeout.nil?
+            Legion::Extensions::Mesh::Helpers::Validation.validate_ttl!(value: timeout, key: :task_timeout)
             correlation_id = "task-#{SecureRandom.uuid}"
 
             delegation = delegation_tracker.create(
@@ -34,13 +40,19 @@ module Legion
               ttl:            timeout
             )
 
-            send_message(from: from, to: target_id, pattern: :unicast,
-                         payload: { type: :task_request, correlation_id: correlation_id,
-                                    task: task, payload: payload, reply_to: from })
+            delivery = send_message(from: from, to: target_id, pattern: :unicast,
+                                    payload: { type: :task_request, correlation_id: correlation_id,
+                                               task: task, payload: payload, reply_to: from })
+            return { success: false, reason: delivery[:error] } unless delivery[:sent]
 
             log.info "[mesh-task] request: from=#{from} to=#{target_id} task=#{task} cid=#{correlation_id[0..11]}"
             { success: true, correlation_id: correlation_id, delegation_id: delegation[:delegation_id],
               target_agent: target_id }
+          ensure
+            if delegation && delegation[:delegation_id] && !delivery&.[](:sent)
+              task_pending.cancel!(correlation_id: correlation_id)
+              delegation_tracker.revoke(delegation[:delegation_id])
+            end
           end
 
           def handle_task_reply(correlation_id:, result:, **)
@@ -76,7 +88,7 @@ module Legion
           end
 
           def task_pending
-            @task_pending ||= Legion::Extensions::Mesh::Helpers::PendingRequests.new(default_ttl: DEFAULT_TIMEOUT)
+            @task_pending ||= Legion::Extensions::Mesh::Helpers::PendingRequests.new
           end
 
           def delegation_tracker

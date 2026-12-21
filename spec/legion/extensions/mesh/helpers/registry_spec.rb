@@ -266,29 +266,29 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry do
     end
 
     describe 'hop-count enforcement' do
-      it 'delivers normally when hops is below MAX_HOPS' do
+      it 'delivers normally when hops is below the configured limit' do
         result = registry.route_message(from: 'sender', to: 'a1', pattern: :unicast, hops: 0)
         expect(result[:delivered_to]).to eq(['a1'])
         expect(result[:rejected]).to be_nil
       end
 
-      it 'rejects when hops equals MAX_HOPS' do
+      it 'rejects when hops equals the configured limit' do
         result = registry.route_message(from: 'sender', to: 'a1', pattern: :unicast,
-                                        hops: Legion::Extensions::Mesh::Helpers::Topology::MAX_HOPS)
+                                        hops: 3)
         expect(result[:delivered_to]).to eq([])
         expect(result[:rejected]).to eq(:max_hops_exceeded)
       end
 
-      it 'rejects when hops exceeds MAX_HOPS' do
+      it 'rejects when hops exceeds the configured limit' do
         result = registry.route_message(from: 'sender', to: 'a1', pattern: :unicast,
-                                        hops: Legion::Extensions::Mesh::Helpers::Topology::MAX_HOPS + 1)
+                                        hops: 4)
         expect(result[:delivered_to]).to eq([])
         expect(result[:rejected]).to eq(:max_hops_exceeded)
       end
 
       it 'includes :max_hops_exceeded in the rejected field' do
         result = registry.route_message(from: 'sender', pattern: :broadcast,
-                                        hops: Legion::Extensions::Mesh::Helpers::Topology::MAX_HOPS)
+                                        hops: 3)
         expect(result[:rejected]).to eq(:max_hops_exceeded)
       end
 
@@ -300,6 +300,30 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry do
     end
 
     describe 'message buffer cap' do
+      it 'trims the live history on reads and writes without reviving previously discarded messages' do
+        %w[a1 a2 a3].each { |id| registry.route_message(from: 'sender', to: id) }
+        Legion::Settings.with_overlay({ extensions: { mesh: { routing: { message_history_limit: 2 } } } }) do
+          expect(registry.messages.map { |message| message[:to] }).to eq(%w[a2 a3])
+          registry.route_message(from: 'sender', to: 'a1')
+          expect(registry.messages.map { |message| message[:to] }).to eq(%w[a3 a1])
+        end
+        expect(registry.messages.map { |message| message[:to] }).to eq(%w[a3 a1])
+        Legion::Settings.with_overlay({ extensions: { mesh: { routing: { message_history_limit: 0 } } } }) do
+          expect(registry.route_message(from: 'sender', to: 'a1')).to include(delivered_to: ['a1'])
+          expect(registry.messages).to be_empty
+        end
+        expect(registry.messages).to be_empty
+      end
+
+      it 'rejects invalid history limits before retaining any message' do
+        [false, -1, 1.5, '1'].each do |invalid|
+          Legion::Settings.with_overlay({ extensions: { mesh: { routing: { message_history_limit: invalid } } } }) do
+            expect { registry.route_message(from: 'sender', to: 'a1') }.to raise_error(ArgumentError, /message_history_limit/)
+          end
+        end
+        expect(registry.messages).to be_empty
+      end
+
       it 'shifts old messages when buffer exceeds 1000' do
         1001.times { |i| registry.route_message(from: 'sender', to: "a#{i}", pattern: :unicast) }
         expect(registry.messages.size).to eq(1000)
@@ -365,7 +389,17 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry do
       expect(expired).to contain_exactly('a1', 'a2')
     end
 
-    it 'uses MESH_SILENCE_TIMEOUT as default' do
+    it 'applies current settings to existing registrations and respects an explicit timeout' do
+      registry.register_agent('node')
+      registry.agents['node'][:last_seen] = Time.now.utc - 5
+      expect(registry.expire_silent_agents).to be_empty
+      Legion::Settings.with_overlay({ extensions: { mesh: { silence_timeout: 2 } } }) do
+        expect(registry.expire_silent_agents(timeout: 30)).to be_empty
+        expect(registry.expire_silent_agents).to eq(['node'])
+      end
+    end
+
+    it 'uses 30 seconds as the default silence timeout' do
       registry.register_agent('a1')
       registry.agents['a1'][:last_seen] = Time.now.utc - 31
       expired = registry.expire_silent_agents

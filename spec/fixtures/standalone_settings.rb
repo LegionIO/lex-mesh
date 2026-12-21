@@ -24,7 +24,8 @@ Tempfile.create(['mesh', '.json']) do |file|
   raise 'initial heartbeat failed' unless client.heartbeat(agent_id: 'first')[:alive]
   raise 'initial capabilities missing' unless client.find_agents(capability: :search)[:agents] == ['first']
 
-  later = { client_name: 'second', capabilities: [], preferences: { source_confidence: { observation: 0.35 } } }
+  later = { client_name: 'second', capabilities: [], preferences: { source_confidence: { observation: 0.35 } },
+            routing: { message_history_limit: 0 }, task_request: { timeout: 0 } }
   File.write(file.path, Legion::JSON.dump({ extensions: { mesh: later, other: { active: false } } }))
   Legion::Settings.reload!
   raise 'sibling changed' unless Legion::Settings[:extensions][:other][:active] == false
@@ -34,6 +35,11 @@ Tempfile.create(['mesh', '.json']) do |file|
   raise 'reload ignored weights' unless (updated[:confidence] - 0.35).abs < Float::EPSILON
   raise 'client retained stale identity' unless client.heartbeat(agent_id: 'second')[:alive]
   raise 'explicit empty list lost' unless client.find_agents(capability: :search)[:agents] == ['first']
+
+  task = client.request_task(from: 'first', to: 'second', task: 'test', payload: {})
+  raise 'partial routing missed hop default' unless task[:success]
+  raise 'zero history limit lost' unless client.mesh_status[:message_count].zero?
+  raise 'zero task timeout lost' unless client.expire_pending_tasks[:expired_ids] == [task[:correlation_id]]
 
   Legion::Settings.load(config_file: file.path, force: true)
   raise 'forced load discarded defaults' unless client.query_preferences(target_agent_id: 'peer')[:profile][:format] == :structured

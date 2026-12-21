@@ -166,6 +166,13 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::PreferenceProfile do
   end
 
   describe '.parse_preference_trace' do
+    it 'supports the positional trace supplied by published GAIA and the keyword call' do
+      trace = row
+      result = described_class.parse_preference_trace(trace)
+      expect(result).to include(domain: 'verbosity', value: 'concise', source: 'explicit')
+      expect(described_class.parse_preference_trace(trace: trace)).to eq(result)
+    end
+
     it 'parses JSON-encoded payload and returns symbol-keyed hash' do
       payload = Legion::JSON.dump({ domain: 'verbosity', value: 'concise', source: 'explicit' })
       trace = { content_payload: payload, confidence: 0.9 }
