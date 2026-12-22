@@ -81,6 +81,21 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry, '#goal_capability' d
     end
   end
 
+  it 'retains an online peer but clears omitted capabilities on a newer gossip generation' do
+    expect(announce).to include(merged: 1)
+    expect(registry.goal_capability(**request)).to eq(available: true, generation: 1)
+    replacement = peer.except(:capabilities).merge(generation: 2)
+    expect(runner.dispatch_gossip_message(type: 'mesh_gossip', sender: 'remote', peers: [replacement])).to include(merged: 1)
+    expect(registry.online_agents).to include(hash_including(agent_id: 'provider', generation: 2, capabilities: []))
+    expect(registry.peer_table.get('provider')).to include(generation: 2, capabilities: [])
+    expect(runner.find_agents(capability: :comparison)).to eq(agents: [], count: 0)
+    expect(registry.goal_capability(**request)).to eq(available: false)
+    expect(announce).to include(merged: 0)
+    expect(registry.goal_capability(**request)).to eq(available: false)
+    expect(announce(generation: 3)).to include(merged: 1)
+    expect(registry.goal_capability(**request)).to eq(available: true, generation: 3)
+  end
+
   it 'rechecks live expiry before the watchdog runs and drops a departed peer' do
     announce
     allow(Time).to receive(:now).and_return(Time.now.utc + 5)

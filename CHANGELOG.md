@@ -5,6 +5,7 @@
 ## [0.4.12] - 2026-12-18
 
 ### Fixed
+- Withdraw earlier capabilities when a newer gossip snapshot omits the list. Keep the peer's current presence and preserve ordinary local heartbeat behavior.
 - Share one registry across hosted gossip, heartbeat and discovery. Apply each newer peer generation atomically, retire old capability memberships and exclude offline or stale providers. Standalone clients retain independent registries.
 - Apply current Mesh settings to routing hop limits, message retention, heartbeat expiry, gossip peer lifetimes, task deadlines and peer rate windows. Forward the hop count through `send_message` and report rejected delivery without leaving a task pending.
 - Keep the positional `parse_preference_trace` call used by earlier GAIA partner models alongside keyword calls.

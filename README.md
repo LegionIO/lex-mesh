@@ -67,8 +67,10 @@ Legion::Extensions::Mesh::Runners::Mesh.heartbeat(agent_id: "agent-42")
 The hosted gossip listener, heartbeat and discovery runner share
 `Legion::Extensions::Mesh::Helpers::Registry.instance`. Standalone
 `Legion::Extensions::Mesh::Client` instances keep their own registries.
-Each newer gossip generation replaces the earlier capability set. Offline
-peers and stale or missing heartbeats cannot supply a planning signal.
+Each newer gossip generation replaces the earlier capability set. Omitting
+the list withdraws all previous advertisements, even for an online peer.
+Local heartbeats retain the registered capabilities. Offline peers and stale
+or missing heartbeats cannot supply a planning signal.
 
 The default `extensions.mesh.goal_providers` list is empty. To let one
 local agent consider one advertised capability, configure a rule with

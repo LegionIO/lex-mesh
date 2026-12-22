@@ -107,7 +107,9 @@ module Legion
               return false if [id, node].include?(settings[:client_name])
               return false if previous && (previous[:node] != node || previous[:generation] >= generation)
 
-              names = peer.fetch(:capabilities) { previous ? previous[:capabilities] : [] }
+              # Gossip replaces a registration. Only the local heartbeat can
+              # refresh liveness without advertising the capability set.
+              names = peer.fetch(:capabilities, [])
               source = peer.fetch(:source, :native)
               return false unless valid_advertisement?(names: names, source: source)
 
