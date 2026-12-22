@@ -115,6 +115,11 @@ worker acceptance or task completion. A successful task request is pending until
 matching reply or its deadline. A registered offline recipient cannot silently route
 to another agent through a same-named capability.
 
+For a task, `to:` selects an exact registered ID first. Otherwise Mesh selects
+a live agent advertising that capability. If the agent withdraws the capability
+before the local routing decision, Mesh returns `:no_live_recipient` and releases
+the pending request and delegation. Directly addressed agents need no advertisement.
+
 ```ruby
 # Unicast to specific agent
 Legion::Extensions::Mesh::Runners::Mesh.send_message(
@@ -191,8 +196,12 @@ The exclusive preference queue binds to the `agent` exchange with the exact
 key `agent.<client_name>.preferences`. Without an identity or transport, Mesh
 returns public defaults and publishes nothing. A rejected publication also
 returns defaults and releases the pending callback. An accepted request still
-needs a matching peer reply before its deadline. A hosted listener resolves
-requests made through the runner module. Each standalone
+needs a matching peer reply before its deadline. Hosted senders, the listener
+and the expiry job share pending callbacks for the configured node. The first
+listener keeps registrations made during startup. Changing the node or
+replacing or stopping the listener retires its callbacks. A late cancellation
+from the old listener leaves the replacement intact. Callbacks stay in memory
+and run once after the matching profile is cached. Each standalone
 `Legion::Extensions::Mesh::Client` owns its own pending requests, so direct
 callers must dispatch the reply to the same client.
 

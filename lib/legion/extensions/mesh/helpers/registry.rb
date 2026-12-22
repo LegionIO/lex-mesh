@@ -181,7 +181,7 @@ module Legion
             Legion::Extensions::Mesh::Helpers::Validation.validate_count!(value: limit, key: :message_history_limit)
             @membership_lock.synchronize do
               ids = case pattern
-                    when :unicast then [to].compact
+                    when :unicast then unicast_ids(to: to, capability: capability)
                     when :multicast then capability_ids(capability: capability)
                     when :broadcast then @agents.keys
                     else []
@@ -232,6 +232,13 @@ module Legion
           end
 
           private
+
+          def unicast_ids(to:, capability:)
+            return [] if to.nil?
+            return [] unless capability.nil? || capability_ids(capability: capability).include?(to)
+
+            [to]
+          end
 
           def capability_ids(capability:)
             return [] unless capability.is_a?(String) || capability.is_a?(Symbol)

@@ -28,7 +28,9 @@ module Legion
 
             correlation_id = SecureRandom.uuid
             cb = callback || default_preference_callback(target_agent_id: target_agent_id)
-            pending_requests.register(correlation_id: correlation_id, callback: cb, ttl: ttl, responder_id: target_agent_id)
+            pending = pending_requests(client_name: client_name)
+            registered = pending.register(correlation_id: correlation_id, callback: cb, ttl: ttl, responder_id: target_agent_id)
+            return { success: true, source: :local_default, profile: default_profile, error: :query_failed } unless registered
 
             publication = publish_preference_query(
               client_name:     client_name,
@@ -37,7 +39,7 @@ module Legion
               domains:         domains
             )
 
-            accepted = publication.is_a?(Hash) && publication[:accepted] == true && publication[:status] == :accepted
+            accepted = publication.is_a?(Hash) && publication[:accepted] == true && publication[:status] == :accepted && pending.active?
             return { success: true, source: :local_default, profile: default_profile, error: :query_failed } unless accepted
 
             { success: true, source: :pending, correlation_id: correlation_id, profile: default_profile }
@@ -48,7 +50,7 @@ module Legion
             handle_exception(error, level: :warn, operation: :query_preferences)
             { success: true, source: :local_default, profile: default_profile, error: :query_failed }
           ensure
-            pending_requests.cancel!(correlation_id: correlation_id) if correlation_id && !accepted
+            pending.cancel!(correlation_id: correlation_id) if pending && !accepted
           end
 
           def handle_preference_query(requesting_agent_id: nil, **)
@@ -111,8 +113,8 @@ module Legion
 
           private
 
-          def pending_requests
-            @pending_requests ||= Legion::Extensions::Mesh::Helpers::PendingRequests.new
+          def pending_requests(client_name: settings[:client_name], **)
+            Legion::Extensions::Mesh::Helpers::PendingRequests.hosted(client_name: client_name)
           end
 
           def publish_preference_response(msg, profile)

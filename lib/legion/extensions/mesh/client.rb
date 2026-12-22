@@ -22,6 +22,7 @@ module Legion
         def initialize(**opts)
           @opts = opts
           @mesh_registry = Legion::Extensions::Mesh::Helpers::Registry.new # rubocop:disable Legion/Singleton/UseInstance
+          @pending_requests = Legion::Extensions::Mesh::Helpers::PendingRequests.new
         end
 
         def segments(**)
@@ -31,6 +32,10 @@ module Legion
         private
 
         attr_reader :mesh_registry
+
+        def pending_requests(**)
+          @pending_requests
+        end
       end
     end
   end

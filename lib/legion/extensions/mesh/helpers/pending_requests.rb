@@ -9,6 +9,34 @@ module Legion
         class PendingRequests
           include Legion::Settings::Helper
 
+          HOST_LOCK = Mutex.new
+          private_constant :HOST_LOCK
+
+          # A sender may register before the first listener finishes binding.
+          # A different node or replacement listener starts a fresh lifetime.
+          def self.hosted(client_name:, listener: nil, **)
+            name = client_name.to_s
+            HOST_LOCK.synchronize do
+              if @node != name || (listener && @listener && !@listener.equal?(listener))
+                @hosted&.retire!
+                @hosted = new
+                @node = name.dup.freeze
+                @listener = nil
+              end
+              @listener = listener if listener
+              @hosted
+            end
+          end
+
+          def self.detach(listener:, **)
+            HOST_LOCK.synchronize do
+              next unless listener && @listener.equal?(listener)
+
+              @hosted.retire!
+              @hosted = @node = @listener = nil
+            end
+          end
+
           def initialize(default_ttl: nil, **)
             @default_ttl = default_ttl
             @requests = {}
@@ -24,6 +52,8 @@ module Legion
             Legion::Extensions::Mesh::Helpers::Validation.validate_ttl!(value: duration, key: :request_ttl)
 
             @mutex.synchronize do
+              return false if @retired
+
               @requests[correlation_id] = {
                 callback:      callback,
                 responder_id:  responder_id.nil? ? nil : responder_id.to_s.dup.freeze,
@@ -31,6 +61,18 @@ module Legion
                 ttl:           duration
               }
             end
+          end
+
+          def retire!(**)
+            @mutex.synchronize do
+              @retired = true
+              @requests.clear
+            end
+            nil
+          end
+
+          def active?(**)
+            @mutex.synchronize { !@retired }
           end
 
           def resolve(correlation_id:, result:, responder_id: nil, **)

@@ -40,7 +40,9 @@ module Legion
               ttl:            timeout
             )
 
-            delivery = send_message(from: from, to: target_id, pattern: :unicast,
+            # A live target can withdraw a capability after selection.
+            capability = to unless target_id == to
+            delivery = send_message(from: from, to: target_id, pattern: :unicast, capability: capability,
                                     payload: { type: :task_request, correlation_id: correlation_id,
                                                task: task, payload: payload, reply_to: from })
             return { success: false, reason: delivery[:error] } unless delivery[:sent]

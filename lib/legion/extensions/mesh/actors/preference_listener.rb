@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/mesh/transport/peer_subscription'
+require 'legion/extensions/mesh/helpers/pending_requests'
 
 module Legion
   module Extensions
@@ -8,6 +9,11 @@ module Legion
       module Actor
         class PreferenceListener < Legion::Extensions::Actors::Subscription
           include Legion::Extensions::Mesh::Transport::PeerSubscription
+
+          def initialize(**)
+            @listener_token = Object.new.freeze
+            super
+          end
 
           def runner_class
             Legion::Extensions::Mesh::Runners::Preferences
@@ -44,7 +50,14 @@ module Legion
             return unless @queue && enabled? && (transport_lite_mode? || @consumer)
 
             exchange = Legion::Transport::Exchanges::Agent.new(channel: @queue.channel, tenant_id: @queue.tenant_id)
-            @queue.bind(exchange, routing_key: @queue.bind_routing_key)
+            result = @queue.bind(exchange, routing_key: @queue.bind_routing_key)
+            Legion::Extensions::Mesh::Helpers::PendingRequests.hosted(client_name: settings[:client_name], listener: @listener_token)
+            result
+          end
+
+          def cancel(**)
+            Legion::Extensions::Mesh::Helpers::PendingRequests.detach(listener: @listener_token)
+            super
           end
         end
       end
