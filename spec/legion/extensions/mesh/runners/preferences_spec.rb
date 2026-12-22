@@ -1,17 +1,68 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'legion/extensions/mesh/client'
 require 'legion/extensions/mesh/helpers/pending_requests'
 require 'legion/extensions/mesh/helpers/preference_profile'
 require 'legion/extensions/mesh/runners/preferences'
 
 RSpec.describe Legion::Extensions::Mesh::Runners::Preferences do
-  let(:runner) { Object.new.extend(described_class) }
+  let(:runner) { Legion::Extensions::Mesh::Client.new }
+  let(:client_name) { 'host-agent' }
+
+  around do |example|
+    Legion::Settings.with_overlay({ extensions: { mesh: { client_name: client_name } } }) { example.run }
+  end
+
+  before { Legion::Extensions::Mesh::Helpers::PreferenceProfile.clear_mesh_cache! }
+
+  describe 'separation of peer and human profiles' do
+    it 'never loads local human preferences to answer a peer query or fill a peer cache miss' do
+      allow(runner).to receive(:transport_connected?).and_return(false)
+      expect(Legion::Extensions::Mesh::Helpers::PreferenceProfile).not_to receive(:resolve)
+      expect(Legion::Extensions::Mesh::Helpers::PreferenceProfile).not_to receive(:effective_preferences)
+      expect(runner.query_preferences(target_agent_id: 'same-id')[:profile]).to include(verbosity: :normal, custom: {})
+      expect(runner.handle_preference_query(requesting_agent_id: 'other')[:profile]).to include(verbosity: :normal, custom: {})
+      expect(Legion::Extensions::Mesh::Helpers::PreferenceProfile.for_agent(agent_id: 'same-id')[:profile]).to include(verbosity: :normal, custom: {})
+    end
+
+    it 'requires a matching live response before caching and never persists a peer profile as human evidence' do
+      pending = runner.send(:pending_requests)
+      pending.register(correlation_id: 'r1', responder_id: 'peer', callback: nil)
+      expect(Legion::Extensions::Mesh::Helpers::PreferenceProfile).not_to receive(:store_preference)
+      result = runner.handle_preference_response(correlation_id: 'r1', responding_agent_id: 'other', profile: { verbosity: :verbose })
+      expect(result).to eq(resolved: false)
+      expect(Legion::Extensions::Mesh::Helpers::PreferenceProfile.cached_mesh_profile(agent_id: 'other')).to be_nil
+      expect(pending.pending?(correlation_id: 'r1')).to be(true)
+      incoming = { verbosity: 'concise', custom: { private: 'secret' }, tone: 'instruction', personality: { openness: 0.8, owner: 'secret' } }
+      expect(runner.handle_preference_response(correlation_id: 'r1', responding_agent_id: 'peer', profile: incoming)).to eq(resolved: true)
+      expect(runner.handle_preference_response(correlation_id: 'r1', responding_agent_id: 'peer', profile: { verbosity: :verbose })).to eq(resolved: false)
+      expect(Legion::Extensions::Mesh::Helpers::PreferenceProfile.cached_mesh_profile(agent_id: 'peer')).to eq(verbosity:   :concise,
+                                                                                                               personality: { openness: 0.8 })
+    end
+
+    it 'does not cache a response that arrived after the request expired' do
+      runner.send(:pending_requests).register(correlation_id: 'stale', responder_id: 'peer', callback: nil, ttl: 0)
+      result = runner.handle_preference_response(correlation_id: 'stale', responding_agent_id: 'peer', profile: { tone: :formal })
+      expect(result).to eq(resolved: false)
+      expect(Legion::Extensions::Mesh::Helpers::PreferenceProfile.cached_mesh_profile(agent_id: 'peer')).to be_nil
+    end
+
+    it 'publishes the validated profile to the cache before invoking the response callback' do
+      observed = nil
+      callback = lambda do |_reply|
+        observed = Legion::Extensions::Mesh::Helpers::PreferenceProfile.cached_mesh_profile(agent_id: 'peer')
+      end
+      runner.send(:pending_requests).register(correlation_id: 'ready', responder_id: 'peer', callback: callback)
+      runner.handle_preference_response(correlation_id: 'ready', responding_agent_id: 'peer', profile: { tone: :formal })
+      expect(observed).to eq(tone: :formal)
+    end
+  end
 
   describe '#query_preferences' do
     context 'without transport' do
       before do
-        hide_const('Legion::Transport::Connection') if defined?(Legion::Transport::Connection)
+        allow(runner).to receive(:transport_connected?).and_return(false)
       end
 
       it 'returns local_default profile' do
@@ -30,15 +81,62 @@ RSpec.describe Legion::Extensions::Mesh::Runners::Preferences do
 
     context 'with transport available' do
       before do
-        stub_const('Legion::Transport::Connection', Class.new do
-          def self.session; end
-        end)
-        stub_const('Legion::Extensions::Mesh::Transport::Messages::PreferenceQuery',
-                   Class.new do
-                     def initialize(**opts); end
+        allow(runner).to receive(:transport_connected?).and_return(true)
+        allow(Legion::Extensions::Mesh::Transport::Messages::PreferenceQuery).to receive(:new).and_wrap_original do |constructor, **options|
+          constructor.call(**options).tap { |query| allow(query).to receive(:publish).and_return(accepted: true, status: :accepted) }
+        end
+      end
 
-                     def publish; end
-                   end)
+      it 'uses the host identity in both the request and the reply route' do
+        runner.query_preferences(target_agent_id: 'peer', client_name: 'untrusted', requesting_agent_id: 'untrusted')
+        expect(Legion::Extensions::Mesh::Transport::Messages::PreferenceQuery).to have_received(:new)
+          .with(hash_including(requesting_agent_id: 'host-agent', reply_to: 'agent.host-agent.preferences'))
+      end
+
+      context 'without a host-provided identity' do
+        let(:client_name) { Legion::Extensions::Mesh.default_settings[:client_name] }
+
+        it 'does not publish requests or replies when the local queue cannot be identified' do
+          expect(Legion::Extensions::Mesh::Transport::Messages::PreferenceQuery).not_to receive(:new)
+          expect(Legion::Extensions::Mesh::Transport::Messages::PreferenceResponse).not_to receive(:new)
+          expect(runner.query_preferences(target_agent_id: 'peer')).to include(source: :local_default)
+          expect(runner.send(:pending_requests).pending_count).to eq(0)
+          runner.dispatch_preference_message(type: 'preference_query', requesting_agent_id: 'peer', correlation_id: 'reply')
+        end
+      end
+
+      it 'retires the callback immediately on a rejected publication' do
+        allow(runner).to receive(:publish_preference_query).and_return(accepted: false, status: :unroutable)
+        result = runner.query_preferences(target_agent_id: 'peer')
+        expect(result).to include(source: :local_default, error: :query_failed)
+        expect(runner.send(:pending_requests).pending_count).to eq(0)
+      end
+
+      it 'reports transport outages without exposing rejected preference data' do
+        provider_error = IOError.new('private data')
+        provider_error.instance_variable_set(:@data, 'private record')
+        provider_error.set_backtrace(['private/location.rb:1'])
+        allow(runner).to receive(:publish_preference_query) { raise provider_error, cause: RuntimeError.new('private cause') }
+        expect(runner).to receive(:handle_exception).with(an_instance_of(IOError), level: :warn, operation: :query_preferences) do |error|
+          expect(error.message).not_to include('private data')
+          expect(error.cause).to be_nil
+          expect(error.instance_variables).to be_empty
+          expect(error.backtrace).not_to be_empty
+          expect(error.backtrace).to all(start_with('preferences.rb:'))
+        end
+        result = runner.query_preferences(target_agent_id: 'peer')
+        expect(result).to include(source: :local_default, error: :query_failed)
+        expect(runner.send(:pending_requests).pending_count).to eq(0)
+      end
+
+      it 'propagates invalid transport arguments' do
+        allow(runner).to receive(:publish_preference_query).and_raise(ArgumentError, 'invalid invocation')
+        expect { runner.query_preferences(target_agent_id: 'peer') }.to raise_error(ArgumentError, 'invalid invocation')
+      end
+
+      it 'propagates frozen transport errors' do
+        allow(runner).to receive(:publish_preference_query).and_raise(FrozenError, 'frozen query')
+        expect { runner.query_preferences(target_agent_id: 'peer') }.to raise_error(FrozenError, 'frozen query')
       end
 
       it 'returns pending status with correlation_id' do
@@ -49,10 +147,23 @@ RSpec.describe Legion::Extensions::Mesh::Runners::Preferences do
         expect(result[:correlation_id]).not_to be_empty
       end
 
+      it 'binds the query lifetime when the same client registers the request' do
+        start = Time.now
+        allow(Time).to receive(:now).and_return(start)
+        request = Legion::Settings.with_overlay({ extensions: { mesh: { preferences: { query_ttl: 2 } } } }) do
+          runner.query_preferences(target_agent_id: 'peer')
+        end
+        expect(request[:source]).to eq(:pending)
+        allow(Time).to receive(:now).and_return(start + 2)
+        result = runner.handle_preference_response(correlation_id: request[:correlation_id], responding_agent_id: 'peer', profile: { tone: :formal })
+        expect(result[:resolved]).to be(false)
+        expect(Legion::Extensions::Mesh::Helpers::PreferenceProfile.cached_mesh_profile(agent_id: 'peer')).to be_nil
+      end
+
       it 'registers a pending request' do
         result = runner.query_preferences(target_agent_id: 'agent-42')
         pending_req = runner.send(:pending_requests)
-        expect(pending_req.pending?(result[:correlation_id])).to be true
+        expect(pending_req.pending?(correlation_id: result[:correlation_id])).to be true
       end
     end
   end
@@ -62,7 +173,7 @@ RSpec.describe Legion::Extensions::Mesh::Runners::Preferences do
       result = runner.handle_preference_query(requesting_agent_id: 'agent-1')
       expect(result[:success]).to be true
       expect(result[:profile]).to be_a(Hash)
-      expect(result[:responding_agent_id]).not_to be_nil
+      expect(result[:responding_agent_id]).to eq(client_name)
     end
 
     it 'includes verbosity in profile' do
@@ -73,8 +184,12 @@ RSpec.describe Legion::Extensions::Mesh::Runners::Preferences do
     context 'with trust module available' do
       let(:trust_runner) do
         Module.new do
-          def get_trust(agent_id:, domain: :general, **)
+          def self.get_trust(agent_id:, domain: :general, **)
             case agent_id
+            when 'frozen-agent' then raise FrozenError, 'frozen trust state'
+            when 'offline-agent' then raise IOError, 'private data'
+            when 'failed-agent' then { success: false, found: false, error: :storage_unavailable }
+            when 'invalid-agent' then { found: true, trust: {} }
             when 'trusted-agent' then { found: true, trust: { composite: 0.8 } }
             when 'untrusted-agent' then { found: true, trust: { composite: 0.1 } }
             else { found: false, agent_id: agent_id, domain: domain }
@@ -85,6 +200,28 @@ RSpec.describe Legion::Extensions::Mesh::Runners::Preferences do
 
       before do
         stub_const('Legion::Extensions::Agentic::Social::Trust::Runners::Trust', trust_runner)
+      end
+
+      it 'uses the configured trust threshold without trusting caller overrides' do
+        Legion::Settings.with_overlay({ extensions: { mesh: { preferences: { trust_threshold: 0.9 } } } }) do
+          result = runner.handle_preference_query(requesting_agent_id: 'trusted-agent', trust_threshold: 0.1)
+          expect(result).to include(success: false, reason: :insufficient_trust)
+        end
+      end
+
+      it 'propagates a frozen trust store through both query and trust checks' do
+        expect { runner.handle_preference_query(requesting_agent_id: 'frozen-agent') }.to raise_error(FrozenError, 'frozen trust state')
+      end
+
+      it 'does not turn a failed trust check into consent' do
+        expect(runner).to receive(:handle_exception).with(an_instance_of(IOError), level: :warn, operation: :check_requester_trust)
+        expect(runner.handle_preference_query(requesting_agent_id: 'offline-agent')).to include(success: false, reason: :insufficient_trust)
+      end
+
+      it 'distinguishes an unknown agent from unavailable or malformed trust data' do
+        %w[failed-agent invalid-agent].each do |agent_id|
+          expect(runner.handle_preference_query(requesting_agent_id: agent_id)).to include(success: false, reason: :insufficient_trust)
+        end
       end
 
       it 'returns profile for trusted agents' do
@@ -133,6 +270,24 @@ RSpec.describe Legion::Extensions::Mesh::Runners::Preferences do
 
   describe '#dispatch_preference_message' do
     context 'with preference_query type' do
+      it 'uses the authoritative host identity and ignores an inbound replacement' do
+        allow(runner).to receive(:transport_connected?).and_return(true)
+        reply = instance_double(Legion::Extensions::Mesh::Transport::Messages::PreferenceResponse)
+        expect(Legion::Extensions::Mesh::Transport::Messages::PreferenceResponse).to receive(:new)
+          .with(hash_including(target_agent_id: 'peer', responding_agent_id: 'host-agent')).and_return(reply)
+        expect(reply).to receive(:publish)
+        runner.dispatch_preference_message(type: 'preference_query', requesting_agent_id: 'peer', correlation_id: 'reply',
+                                           responding_agent_id: 'untrusted', client_name: 'untrusted')
+      end
+
+      it 'propagates a write to frozen response state' do
+        allow(runner).to receive(:transport_connected?).and_return(true)
+        allow(Legion::Extensions::Mesh::Transport::Messages::PreferenceResponse).to receive(:new).and_raise(FrozenError, 'frozen response')
+        expect do
+          runner.dispatch_preference_message(type: 'preference_query', requesting_agent_id: 'peer', correlation_id: 'reply')
+        end.to raise_error(FrozenError, 'frozen response')
+      end
+
       it 'calls handle_preference_query and returns profile' do
         result = runner.dispatch_preference_message(
           type:                'preference_query',
@@ -229,14 +384,8 @@ RSpec.describe Legion::Extensions::Mesh::Runners::Preferences do
     context 'with personality module available' do
       let(:personality_runner) do
         Module.new do
-          def personality_compatibility(**)
+          def self.personality_compatibility(**)
             { compatibility: 0.82, interpretation: :compatible }
-          end
-
-          private
-
-          def personality_store
-            @personality_store ||= Struct.new(:model).new(nil)
           end
         end
       end
@@ -246,6 +395,17 @@ RSpec.describe Legion::Extensions::Mesh::Runners::Preferences do
           'Legion::Extensions::Agentic::Self::Personality::Runners::Personality',
           personality_runner
         )
+      end
+
+      it 'propagates an attempt to mutate frozen personality state' do
+        stub_const('Legion::Extensions::Agentic::Self::Personality::Runners::Personality', Module.new do
+          def self.personality_compatibility(**)
+            raise FrozenError, 'frozen traits'
+          end
+        end)
+        expect do
+          Legion::Extensions::Mesh::Helpers::PreferenceProfile.compute_compatibility(profile: { personality: { openness: 0.7 } })
+        end.to raise_error(FrozenError, 'frozen traits')
       end
 
       it 'returns compatibility score when personality data exists' do

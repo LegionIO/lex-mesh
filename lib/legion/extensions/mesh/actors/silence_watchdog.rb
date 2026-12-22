@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require 'legion/extensions/actors/every'
+require 'legion/extensions/mesh/helpers/validation'
 
 module Legion
   module Extensions
@@ -15,8 +15,10 @@ module Legion
             'expire_silent_agents'
           end
 
-          def time
-            15
+          def time(**)
+            seconds = settings[:intervals][:silence_watchdog]
+            Legion::Extensions::Mesh::Helpers::Validation.validate_duration!(value: seconds, key: :silence_watchdog)
+            seconds
           end
 
           def use_runner?

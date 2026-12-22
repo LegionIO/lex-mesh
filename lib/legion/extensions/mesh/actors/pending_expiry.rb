@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require 'legion/extensions/actors/every'
+require 'legion/extensions/mesh/helpers/validation'
 
 module Legion
   module Extensions
@@ -15,8 +15,10 @@ module Legion
             'expire_pending_requests'
           end
 
-          def time
-            30
+          def time(**)
+            seconds = settings[:intervals][:pending_expiry]
+            Legion::Extensions::Mesh::Helpers::Validation.validate_duration!(value: seconds, key: :pending_expiry)
+            seconds
           end
 
           def use_runner?

@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/mesh/settings'
 require 'legion/extensions/mesh/runners/mesh'
 require 'legion/extensions/mesh/runners/preferences'
 require 'legion/extensions/mesh/runners/delegation'
@@ -13,14 +14,18 @@ module Legion
   module Extensions
     module Mesh
       class Client
-        include Runners::Mesh
-        include Runners::Preferences
-        include Runners::Delegation
-        include Runners::TaskRequest
+        include Legion::Extensions::Mesh::Runners::Mesh
+        include Legion::Extensions::Mesh::Runners::Preferences
+        include Legion::Extensions::Mesh::Runners::Delegation
+        include Legion::Extensions::Mesh::Runners::TaskRequest
 
         def initialize(**opts)
           @opts = opts
-          @mesh_registry = Helpers::Registry.new # rubocop:disable Legion/Singleton/UseInstance
+          @mesh_registry = Legion::Extensions::Mesh::Helpers::Registry.new # rubocop:disable Legion/Singleton/UseInstance
+        end
+
+        def segments(**)
+          [:mesh]
         end
 
         private

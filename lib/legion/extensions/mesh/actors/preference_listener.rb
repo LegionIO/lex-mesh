@@ -1,12 +1,14 @@
 # frozen_string_literal: true
 
-require 'legion/extensions/actors/subscription'
+require 'legion/extensions/mesh/transport/peer_subscription'
 
 module Legion
   module Extensions
     module Mesh
       module Actor
         class PreferenceListener < Legion::Extensions::Actors::Subscription
+          include Legion::Extensions::Mesh::Transport::PeerSubscription
+
           def runner_class
             Legion::Extensions::Mesh::Runners::Preferences
           end
@@ -32,10 +34,17 @@ module Legion
           end
 
           def enabled? # rubocop:disable Legion/Extension/ActorEnabledSideEffects
-            defined?(Legion::Extensions::Mesh::Runners::Preferences) &&
-              Legion.const_defined?(:Transport, false)
-          rescue StandardError => _e
-            false
+            name = settings[:client_name]
+            super && transport_connected? && name.is_a?(String) && !name.strip.empty?
+          end
+
+          # This exclusive queue must bind on the live receiving connection.
+          def prepare(**)
+            super()
+            return unless @queue && enabled? && (transport_lite_mode? || @consumer)
+
+            exchange = Legion::Transport::Exchanges::Agent.new(channel: @queue.channel, tenant_id: @queue.tenant_id)
+            @queue.bind(exchange, routing_key: @queue.bind_routing_key)
           end
         end
       end

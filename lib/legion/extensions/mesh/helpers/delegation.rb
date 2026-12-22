@@ -1,26 +1,32 @@
 # frozen_string_literal: true
 
 require 'securerandom'
+require 'legion/extensions/mesh/settings'
 
 module Legion
   module Extensions
     module Mesh
       module Helpers
         class Delegation
+          include Legion::Settings::Helper
+
           CONSENT_LEVELS = %i[read execute admin].freeze
 
           attr_reader :delegations
 
-          def initialize(max_depth: 3, max_active_per_agent: 10)
+          def initialize(max_depth: nil, max_active_per_agent: nil, **)
             @delegations = {}
             @agent_delegations = Hash.new { |h, k| h[k] = [] }
             @max_depth = max_depth
             @max_active_per_agent = max_active_per_agent
           end
 
-          def create(from:, to:, task_context:, consent_level:, parent_delegation_id: nil)
+          def create(from:, to:, task_context:, consent_level:, parent_delegation_id: nil, **)
+            limits = settings[:delegation]
+            max_depth = @max_depth.nil? ? limits[:max_depth] : @max_depth
+            max_active = @max_active_per_agent.nil? ? limits[:max_active_per_agent] : @max_active_per_agent
             depth = compute_depth(parent_delegation_id)
-            return { error: :max_depth_exceeded } if depth >= @max_depth
+            return { error: :max_depth_exceeded } if depth >= max_depth
 
             if parent_delegation_id
               parent = find(parent_delegation_id)
@@ -30,7 +36,7 @@ module Legion
             active_count = (@agent_delegations[from] || []).count do |id|
               @delegations[id]&.fetch(:status, nil) == :active
             end
-            return { error: :max_active_exceeded } if active_count >= @max_active_per_agent
+            return { error: :max_active_exceeded } if active_count >= max_active
 
             id = "del-#{SecureRandom.uuid}"
             record = {

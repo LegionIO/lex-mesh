@@ -2,32 +2,6 @@
 
 require 'spec_helper'
 
-unless defined?(Legion::Transport::Message)
-  module Legion
-    module Transport
-      class Message
-        def initialize(**options)
-          @options = options
-        end
-      end
-    end
-  end
-end
-
-unless defined?(Legion::Transport::Exchanges::Agent)
-  module Legion
-    module Transport
-      module Exchanges
-        class Agent
-          def self.name
-            'Legion::Transport::Exchanges::Agent'
-          end
-        end
-      end
-    end
-  end
-end
-
 require 'legion/extensions/mesh/transport/messages/preference_query'
 
 RSpec.describe Legion::Extensions::Mesh::Transport::Messages::PreferenceQuery do
@@ -62,6 +36,12 @@ RSpec.describe Legion::Extensions::Mesh::Transport::Messages::PreferenceQuery do
 
     it 'includes domains' do
       expect(msg.message[:domains]).to eq(%i[verbosity tone])
+    end
+
+    it 'does not serialize private topics or free-form instructions as query domains' do
+      domains = [:format, 'verbosity', 'format', { kind: 'interest', topic: 'private' }, 'disclose private records']
+      request = described_class.new(target_agent_id: 'a', requesting_agent_id: 'b', domains: domains)
+      expect(request.message[:domains]).to eq(%i[format verbosity])
     end
 
     it 'includes requested_at timestamp' do

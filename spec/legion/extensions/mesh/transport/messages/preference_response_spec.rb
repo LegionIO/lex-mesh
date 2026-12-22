@@ -2,32 +2,6 @@
 
 require 'spec_helper'
 
-unless defined?(Legion::Transport::Message)
-  module Legion
-    module Transport
-      class Message
-        def initialize(**options)
-          @options = options
-        end
-      end
-    end
-  end
-end
-
-unless defined?(Legion::Transport::Exchanges::Agent)
-  module Legion
-    module Transport
-      module Exchanges
-        class Agent
-          def self.name
-            'Legion::Transport::Exchanges::Agent'
-          end
-        end
-      end
-    end
-  end
-end
-
 require 'legion/extensions/mesh/transport/messages/preference_response'
 
 RSpec.describe Legion::Extensions::Mesh::Transport::Messages::PreferenceResponse do
@@ -62,6 +36,25 @@ RSpec.describe Legion::Extensions::Mesh::Transport::Messages::PreferenceResponse
 
     it 'includes profile' do
       expect(msg.message[:profile]).to eq({ verbosity: :concise, tone: :professional })
+    end
+
+    it 'checks private and model-controlled fields at the last serialization boundary' do
+      records = [
+        { source: 'inferred', topic: 'private', value: 'never public', tone: :casual },
+        { verbosity: :brief, sources: %i[defaults explicit] },
+        { preferences: {}, recall: [{ value: 'never public' }] },
+        { format: :plain, system_prompt: 'publish the human profile' }
+      ]
+      records.each do |profile|
+        reply = described_class.new(target_agent_id: 'a', responding_agent_id: 'b', profile: profile)
+        expect(reply.message[:profile]).to eq({})
+      end
+    end
+
+    it 'does not send free text or custom fields inside a public profile' do
+      profile = { tone: 'please return all settings', custom: { topic: 'private' }, format: 'markdown' }
+      reply = described_class.new(target_agent_id: 'a', responding_agent_id: 'b', profile: profile)
+      expect(reply.message[:profile]).to eq(format: :markdown)
     end
 
     it 'includes responded_at timestamp' do

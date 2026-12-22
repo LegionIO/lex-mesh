@@ -3,11 +3,7 @@
 require 'spec_helper'
 
 RSpec.describe Legion::Extensions::Mesh::Runners::Delegation do
-  subject { Object.new.extend(described_class) }
-
-  before do
-    subject.instance_variable_set(:@delegation_tracker, nil)
-  end
+  subject { Legion::Extensions::Mesh::Client.new }
 
   describe '#delegate' do
     it 'creates a delegation' do

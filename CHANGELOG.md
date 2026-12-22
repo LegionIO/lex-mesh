@@ -2,6 +2,53 @@
 
 ## [Unreleased]
 
+## [0.4.12] - 2026-12-18
+
+### Fixed
+- Withdraw earlier capabilities when a newer gossip snapshot omits the list. Keep the peer's current presence and preserve ordinary local heartbeat behavior.
+- Share one registry across hosted gossip, heartbeat and discovery. Apply each newer peer generation atomically, retire old capability memberships and exclude offline or stale providers. Standalone clients retain independent registries.
+- Apply current Mesh settings to routing hop limits, message retention, heartbeat expiry, gossip peer lifetimes, task deadlines and peer rate windows. Forward the hop count through `send_message` and report rejected delivery without leaving a task pending.
+- Keep the positional `parse_preference_trace` call used by earlier GAIA partner models alongside keyword calls.
+- Register Mesh defaults once for standalone and pre-discovery use. Read timers, GAIA limits, preferences, trusted peers, delegation and gossip through `extensions.mesh`, including after settings reloads. Move former top-level `mesh` overrides there.
+- Use the host-supplied `extensions.mesh.client_name` for heartbeat registration, local gossip ownership and the exclusive preference queue. Bind preferences on the `agent` exchange and retire callbacks when publishing fails.
+- Consult the active Social trust map, Self personality and scoped Memory runner. Reject unavailable trust results and peer signatures whose payload disagrees with the signed bytes.
+- Ignore relayed copies of a known local registration at the same or an older generation, including stale copies from before restart. Keep the local record authoritative and report conflicting owners, unknown local claims and unexplained newer generations.
+- Register the configured local node on its first heartbeat. Preserve registrations on later ticks, reject unknown peers and prevent gossip from claiming the local ID. Optional `extensions.mesh.capabilities` lists the capabilities to advertise at registration and defaults to an empty array.
+
+### Added
+- `extensions.mesh.goal_providers` permits a local agent to check a named provider's availability for one capability. The read returns only availability and generation, sends no task and grants no trust or success credit.
+- Configure preference defaults, source weights, trust, peer query and cache lifetimes, index sizes, Lite delivery capacity and actor intervals under `extensions.mesh`. Standalone and hosted reads merge partial settings using `legion-settings` 1.4.5 or later.
+- Keep outstanding requests, delivery proofs and scoped event replay checks valid across changes in capacity. Increasing cache lifetimes cannot revive expired replies.
+- Document the explicit `extensions.mesh.client_name` setting needed for peer queries with LegionIO 1.9.52.
+- Mesh now owns GAIA's `agent.<worker_id>` and `gaia.outbound` frame subscriptions. The host activates one receiver per attached role and cancels it during shutdown or reload.
+- Private handoff runners verify the active session, destination and worker. They do not create tasks, start chains or expose HTTP or MCP operations.
+- Broker traffic now requires separate Vault-backed Ed25519 signing identities, pinned public-key fingerprints and authenticated cluster encryption. Upgrade both endpoints together. Lite remains process-local.
+- A temporary exclusive `gaia.outbound.owner` queue prevents concurrent routers from consuming one another's replies. The durable reply queue and worker routing keys are unchanged.
+- Require `legion-transport` 1.4.32 or later for confirmed publication and Lite routing, and `legion-crypt` 1.6.0 or later for authenticated encryption. The standalone suite exercises the transport and signing gems without installing the LegionIO host. The optional hosted check uses the same delivery assertions.
+
+## [0.4.11] - 2026-12-18
+
+### Added
+- Resolve prior communication preferences, scoped changes and current exceptions in one call to `Legion::Extensions::Mesh::Helpers::PreferenceProfile.for_turn`. Keep supporting references with their choice and leave open-ended knowledge in the data channel.
+
+### Fixed
+- Require `legion-cache` 1.3.21, `legion-transport` 1.4.13 and `legion-logging` 1.5.0 or later for the native helpers.
+- Use the host-provided client name for preference requests and replies. Leave peer messaging inactive without a local queue identity.
+- Keep public peer responses in the local cache when connected. Standalone clients keep a bounded set of validated replies in memory.
+- Block private reads and writes when a loaded GAIA registry lacks the 0.12.0 lifecycle check. Scoped erasure remains available.
+- Surface attempts to modify frozen preference, trust or transport state.
+- Reject peer queries when the optional trust provider fails, and report storage and transport failures without disclosing private data.
+- Reject private or model-generated records at the peer profile boundary before caching or invoking a callback.
+
+## [0.4.10] - 2026-12-18
+
+### Fixed
+- Resolve one validated communication preference per domain for the exact human and agent. Explicit changes supersede earlier values across memory restoration. Duplicate evidence does not write another trace.
+- Read both live JSON and restored hashes from the memory runner. Report failed writes and clears, and restrict clearing to owned preferences matching the requested source.
+- Stop inferring style from the channel or direct address. Observation tracking retains bounded counts and event fingerprints without message text.
+- Keep private preferences out of peer requests, responses, and caches. Reject private memory providers without explicit agent and owner scoping.
+- Render human requests for structured responses, professional tone, normal length, or moderate technical depth while keeping unstated defaults silent.
+
 ## [0.4.9] - 2026-12-16
 
 ### Fixed

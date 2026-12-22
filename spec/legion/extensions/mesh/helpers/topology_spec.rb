@@ -11,18 +11,6 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Topology do
       expect(described_class::PATTERNS).to eq(%i[unicast multicast broadcast])
       expect(described_class::PATTERNS).to be_frozen
     end
-
-    it 'defines MESH_SILENCE_TIMEOUT as 30' do
-      expect(described_class::MESH_SILENCE_TIMEOUT).to eq(30)
-    end
-
-    it 'defines TRUST_CONSIDER_THRESHOLD as 0.3' do
-      expect(described_class::TRUST_CONSIDER_THRESHOLD).to eq(0.3)
-    end
-
-    it 'defines MAX_HOPS as 3' do
-      expect(described_class::MAX_HOPS).to eq(3)
-    end
   end
 
   describe '.valid_protocol?' do

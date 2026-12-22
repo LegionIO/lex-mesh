@@ -3,12 +3,10 @@
 require 'spec_helper'
 
 RSpec.describe 'Gossip runner methods' do
-  subject { Object.new.extend(Legion::Extensions::Mesh::Runners::Mesh) }
+  subject { Legion::Extensions::Mesh::Client.new }
 
-  before do
-    allow(subject).to receive(:mesh_registry).and_return(
-      Legion::Extensions::Mesh::Helpers::Registry.new # rubocop:disable Legion/Singleton/UseInstance
-    )
+  around do |example|
+    Legion::Settings.with_overlay({ extensions: { mesh: { client_name: 'local-node' } } }) { example.run }
   end
 
   describe '#merge_gossip' do
@@ -39,7 +37,6 @@ RSpec.describe 'Gossip runner methods' do
 
     it 'skips agents from local node' do
       local_name = 'local-node'
-      allow(subject).to receive(:local_node_name).and_return(local_name)
 
       incoming = [
         { agent_id: 'local-agent', node: local_name, generation: 1 }
@@ -63,7 +60,6 @@ RSpec.describe 'Gossip runner methods' do
 
     context 'split-brain detection' do
       before do
-        allow(subject).to receive(:local_node_name).and_return('local-node')
         allow(subject).to receive(:publish_mesh_conflict)
       end
 
@@ -73,6 +69,54 @@ RSpec.describe 'Gossip runner methods' do
         ]
         result = subject.merge_gossip(incoming_peers: incoming, sender: 'other-node')
         expect(result[:conflicts]).to eq(1)
+      end
+
+      it 'ignores copies of a local registration relayed by another node and still learns its peers' do
+        registry = subject.send(:mesh_registry)
+        registry.register_agent('local-node', node: 'local-node', capabilities: [:review])
+        original = registry.agents.fetch('local-node').dup
+        relay = original.transform_keys(&:to_s)
+        peer = { agent_id: 'another', node: 'other-node', generation: 1 }
+
+        result = subject.dispatch_gossip_message(type: 'mesh_gossip', sender: 'other-node', peers: [relay, peer])
+        expect(result).to include(success: true, merged: 1, conflicts: 0)
+        expect(registry.agents.fetch('local-node')).to eq(original)
+        expect(subject.send(:peer_table).get('local-node')).to be_nil
+        expect(subject).not_to have_received(:publish_mesh_conflict)
+      end
+
+      it 'ignores a delayed relay after a local heartbeat without refreshing the local record' do
+        registry = subject.send(:mesh_registry)
+        registry.register_agent('local-agent', node: 'local-node')
+        old = registry.agents.fetch('local-agent').dup
+        registry.heartbeat('local-agent')
+        current = registry.agents.fetch('local-agent').dup
+
+        expect(subject.merge_gossip(incoming_peers: [old], sender: 'relay')).to include(merged: 0, conflicts: 0)
+        expect(registry.agents.fetch('local-agent')).to eq(current)
+        expect(subject).not_to have_received(:publish_mesh_conflict)
+      end
+
+      it 'still rejects another owner and a newer claim for a local registration' do
+        registry = subject.send(:mesh_registry)
+        registry.register_agent('local-node', node: 'local-node')
+        before = registry.agents.fetch('local-node').dup
+        [before.merge(node: 'other-node'), before.merge(generation: 2)].each do |claim|
+          expect(subject.merge_gossip(incoming_peers: [claim], sender: 'other-node')).to include(merged: 0, conflicts: 1)
+        end
+        expect(subject).to have_received(:publish_mesh_conflict).twice
+        expect(registry.agents.fetch('local-node')).to eq(before)
+      end
+
+      it 'ignores an old generation counter relayed after the local process restarted' do
+        registry = subject.send(:mesh_registry)
+        registry.register_agent('local-node', node: 'local-node')
+        current = registry.agents.fetch('local-node').dup
+        old = current.merge(generation: 72, last_seen: (current[:registered_at] - 60).to_s)
+
+        expect(subject.merge_gossip(incoming_peers: [old], sender: 'relay')).to include(merged: 0, conflicts: 0)
+        expect(registry.agents.fetch('local-node')).to eq(current)
+        expect(subject).not_to have_received(:publish_mesh_conflict)
       end
 
       it 'publishes MeshConflict when split-brain is detected' do
@@ -106,6 +150,30 @@ RSpec.describe 'Gossip runner methods' do
   end
 
   describe '#publish_gossip' do
+    it 'reads the configured message limit and sender from the same Mesh namespace as the heartbeat' do
+      subject.register(agent_id: 'first')
+      subject.register(agent_id: 'second')
+      message = instance_double(Legion::Extensions::Mesh::Transport::Messages::Gossip, publish: nil)
+      expect(Legion::Extensions::Mesh::Transport::Messages::Gossip).to receive(:new)
+        .with(hash_including(sender: 'local-node', peers: [hash_including(agent_id: 'first')])).and_return(message)
+      Legion::Settings.with_overlay({ transport: { connected: true }, extensions: { mesh: { gossip: { max_peers_per_message: 1 } } } }) do
+        expect(subject.publish_gossip).to include(success: true, peers_broadcast: 1)
+      end
+    end
+
+    it 'expires remote peers under a shorter live TTL without removing a local registration' do
+      subject.heartbeat(agent_id: 'local-node')
+      peers = [{ agent_id: 'peer', node: 'remote', generation: 1 }, { agent_id: 'local-node', node: 'local-node', generation: 1 }]
+      expect(subject.merge_gossip(incoming_peers: peers, sender: 'remote')).to include(merged: 1, conflicts: 0)
+      allow(Time).to receive(:now).and_return(Time.now + 5)
+      expect(subject.publish_gossip[:peers_broadcast]).to eq(2)
+      Legion::Settings.with_overlay({ extensions: { mesh: { gossip: { peer_ttl: 0 } } } }) do
+        expect(subject.publish_gossip[:peers_broadcast]).to eq(1)
+      end
+      expect(subject.heartbeat(agent_id: 'peer')).to eq(error: :not_registered)
+      expect(subject.heartbeat(agent_id: 'local-node')).to eq(alive: true)
+    end
+
     it 'returns success with peer count' do
       allow(subject).to receive(:publish_gossip_message)
       result = subject.publish_gossip

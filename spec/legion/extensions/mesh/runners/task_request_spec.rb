@@ -4,13 +4,7 @@ require 'spec_helper'
 require 'legion/extensions/mesh/runners/task_request'
 
 RSpec.describe Legion::Extensions::Mesh::Runners::TaskRequest do
-  subject(:runner) { Object.new.extend(described_class) }
-
-  before do
-    runner.instance_variable_set(:@mesh_registry, nil)
-    runner.instance_variable_set(:@task_pending, nil)
-    runner.instance_variable_set(:@delegation_tracker, nil)
-  end
+  subject(:runner) { Legion::Extensions::Mesh::Client.new }
 
   describe '#request_task' do
     before do
@@ -42,10 +36,62 @@ RSpec.describe Legion::Extensions::Mesh::Runners::TaskRequest do
       expect(result[:reason]).to eq(:no_agent_found)
     end
 
+    it 'applies changed task timeouts only to new requests and retains explicit zero' do
+      start = Time.now
+      allow(Time).to receive(:now).and_return(start)
+      args = { from: 'requester', to: 'worker-1', task: 'review', payload: {} }
+      first = runner.request_task(**args)
+      Legion::Settings.with_overlay({ extensions: { mesh: { task_request: { timeout: 2 } } } }) do
+        second = runner.request_task(**args)
+        immediate = runner.request_task(**args, timeout: 0)
+        expect(runner.expire_pending_tasks[:expired_ids]).to eq([immediate[:correlation_id]])
+        allow(Time).to receive(:now).and_return(start + 2)
+        expect(runner.expire_pending_tasks[:expired_ids]).to eq([second[:correlation_id]])
+      end
+      allow(Time).to receive(:now).and_return(start + 29)
+      expect(runner.expire_pending_tasks[:expired_ids]).to be_empty
+      allow(Time).to receive(:now).and_return(start + 30)
+      expect(runner.expire_pending_tasks[:expired_ids]).to eq([first[:correlation_id]])
+    end
+
+    it 'does not admit a task or retain live work when routing is disabled' do
+      Legion::Settings.with_overlay({ extensions: { mesh: { routing: { max_hops: 0 } } } }) do
+        result = runner.request_task(from: 'requester', to: 'worker-1', task: 'review', payload: {})
+        expect(result).to eq(success: false, reason: :max_hops_exceeded)
+        expect(runner.pending_task_stats[:pending_count]).to eq(0)
+        expect(runner.delegation_stats).to include(total: 0, active: 0)
+        expect(runner.mesh_status[:message_count]).to eq(0)
+      end
+    end
+
+    it 'does not coerce an invalid hop limit or leave a delegation behind' do
+      Legion::Settings.with_overlay({ extensions: { mesh: { routing: { max_hops: false } } } }) do
+        expect { runner.request_task(from: 'requester', to: 'worker-1', task: 'review', payload: {}) }.to raise_error(ArgumentError, /max_hops/)
+      end
+      expect(runner.delegation_stats[:total]).to eq(0)
+    end
+
+    it 'cancels pending work and revokes the delegation when routing changes during dispatch' do
+      allow(runner).to receive(:send_message).and_wrap_original do |send_message, **message|
+        Legion::Settings.with_overlay({ extensions: { mesh: { routing: { max_hops: 0 } } } }) { send_message.call(**message) }
+      end
+      result = runner.request_task(from: 'requester', to: 'worker-1', task: 'review', payload: {})
+      expect(result).to eq(success: false, reason: :max_hops_exceeded)
+      expect(runner.pending_task_stats[:pending_count]).to eq(0)
+      expect(runner.delegation_stats).to include(total: 1, active: 0)
+    end
+
+    it 'rejects invalid timeouts before creating a delegation' do
+      Legion::Settings.with_overlay({ extensions: { mesh: { task_request: { timeout: false } } } }) do
+        expect { runner.request_task(from: 'requester', to: 'worker-1', task: 'review', payload: {}) }.to raise_error(ArgumentError, /task_timeout/)
+      end
+      expect(runner.delegation_stats[:total]).to eq(0)
+    end
+
     it 'registers a pending request' do
       result = runner.request_task(from: 'requester', to: 'worker-1',
                                    task: 'review', payload: {}, timeout: 60)
-      expect(runner.send(:task_pending).pending?(result[:correlation_id])).to be true
+      expect(runner.send(:task_pending).pending?(correlation_id: result[:correlation_id])).to be true
     end
   end
 

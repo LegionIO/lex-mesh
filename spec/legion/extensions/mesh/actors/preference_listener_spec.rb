@@ -1,37 +1,10 @@
 # frozen_string_literal: true
 
-# Stub the framework subscription base class
-unless defined?(Legion::Extensions::Actors::Subscription)
-  module Legion
-    module Extensions
-      module Actors
-        class Subscription # rubocop:disable Lint/EmptyClass
-        end
-      end
-    end
-  end
-
-  $LOADED_FEATURES << 'legion/extensions/actors/subscription'
-end
-
-# Stub transport queue base classes if not loaded
-unless defined?(Legion::Transport::Queues::Agent)
-  module Legion
-    module Transport
-      module Queues
-        class Agent # rubocop:disable Lint/EmptyClass
-        end
-      end
-    end
-  end
-end
-
-require 'legion/extensions/mesh/transport/queues/preference'
-require 'legion/extensions/mesh/runners/preferences'
+require 'spec_helper'
 require 'legion/extensions/mesh/actors/preference_listener'
 
 RSpec.describe Legion::Extensions::Mesh::Actor::PreferenceListener do
-  subject(:actor) { described_class.new }
+  subject(:actor) { described_class.allocate }
 
   describe '#runner_class' do
     it 'returns the Preferences runner module' do
@@ -69,18 +42,45 @@ RSpec.describe Legion::Extensions::Mesh::Actor::PreferenceListener do
     end
   end
 
+  it 'binds the real peer queue to the exact preference key before starting the consumer' do
+    dead_letters = double('DLX channel', exchange_declare_without_recording_topology: true, queue_declare_without_recording_topology: true,
+                                          queue_bind: true, open?: true, close: true)
+    connection = double('receiving connection', open?: true, create_channel: dead_letters)
+    channel = double('receiving channel', connection: connection, open?: true, active: true, register_queue: true, deregister_queue: true,
+                                         record_queue: true, register_exchange: true, record_exchange: true, prefetch: true, basic_cancel: true,
+                                         exchange_declare: true, close: true)
+    allow(Legion::Transport::Connection).to receive_messages(channel: channel, session: connection)
+    key = 'agent.test-agent.preferences'
+    expect(channel).to receive(:queue_declare).with(key, hash_including(exclusive: true)).and_return(double('declared', queue: key))
+    expect(channel).to receive(:queue_bind).with(key, 'agent', hash_including(routing_key: key)).ordered
+    expect(channel).to receive(:basic_consume_with).once.ordered
+
+    Legion::Settings.with_overlay({ transport: { connected: true } }) do
+      listener = described_class.new
+      listener.prepare
+      listener.activate
+      listener.cancel
+    end
+  end
+
   describe '#enabled?' do
-    context 'when transport is available' do
-      it 'returns truthy' do
-        stub_const('Legion::Transport', Module.new)
-        expect(actor.enabled?).to be_truthy
-      end
+    it 'is enabled with the active transport' do
+      Legion::Settings.with_overlay({ transport: { connected: true } }) { expect(actor.enabled?).to be(true) }
     end
 
-    context 'when transport is not available' do
-      it 'returns falsey' do
-        hide_const('Legion::Transport')
-        expect(actor.enabled?).to be_falsey
+    it 'is disabled while the transport is disconnected' do
+      Legion::Settings.with_overlay({ transport: { connected: false } }) { expect(actor.enabled?).to be(false) }
+    end
+    it 'does not declare or consume an anonymous queue when identity is missing' do
+      expect(Legion::Extensions::Mesh::Transport::Queues::Preference).not_to receive(:new)
+      [nil, '', '   '].each do |name|
+        Legion::Settings.with_overlay({ transport: { connected: true }, extensions: { mesh: { client_name: name } } }) do
+          listener = described_class.new
+          expect(listener.enabled?).to be(false)
+          listener.prepare
+          listener.activate
+          expect(listener.cancel).to be(true)
+        end
       end
     end
   end

@@ -41,6 +41,17 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::PeerTable do
       expect(short_ttl_table.get('old-agent')).to be_nil
     end
 
+    it 'keeps explicit peer table lifetimes separate from live deployment settings' do
+      automatic = described_class.new
+      [table, automatic].each { |tracker| tracker.upsert('member') }
+      allow(Time).to receive(:now).and_return(Time.now + 5)
+      expect(automatic.expire).to be_empty
+      Legion::Settings.with_overlay({ extensions: { mesh: { gossip: { peer_ttl: 2 } } } }) do
+        expect(table.expire).to be_empty
+        expect(automatic.expire).to eq(['member'])
+      end
+    end
+
     it 'keeps peers within TTL' do
       short_ttl_table.upsert('fresh-agent', {})
       short_ttl_table.expire
