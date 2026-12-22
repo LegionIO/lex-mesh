@@ -14,6 +14,7 @@ module Legion
         {
           client_name:      nil,
           capabilities:     [],
+          goal_providers:   [],
           trusted_peers:    [],
           peer_rate_limit:  100,
           peer_rate_window: 60,

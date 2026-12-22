@@ -8,6 +8,17 @@ module Legion
       module Helpers
         module Validation
           class << self
+            def validate_goal_providers!(providers:, **)
+              keys = %i[requester capability node agent_id]
+              return if providers.is_a?(Array) && providers.all? do |rule|
+                rule.is_a?(Hash) && rule.size == keys.size && keys.all? do |key|
+                  rule[key].is_a?(String) && !rule[key].strip.empty? && rule[key] == rule[key].strip
+                end
+              end
+
+              raise ArgumentError, 'extensions.mesh.goal_providers requires requester, capability, node and agent_id strings'
+            end
+
             def validate_preferences!(preferences:, **)
               raise ArgumentError, 'extensions.mesh.preferences must be a hash' unless preferences.is_a?(Hash)
               raise ArgumentError, 'preferences.defaults must be a hash' unless preferences[:defaults].is_a?(Hash)

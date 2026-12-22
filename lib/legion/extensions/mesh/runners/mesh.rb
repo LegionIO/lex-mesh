@@ -5,7 +5,6 @@ require 'legion/transport'
 require 'legion/extensions/mesh/settings'
 require 'legion/extensions/mesh/helpers/topology'
 require 'legion/extensions/mesh/helpers/registry'
-require 'legion/extensions/mesh/helpers/peer_table'
 require 'legion/extensions/mesh/transport/exchanges/fanout'
 require 'legion/extensions/mesh/transport/messages/mesh_departure'
 require 'legion/extensions/mesh/transport/messages/mesh_conflict'
@@ -16,9 +15,6 @@ module Legion
     module Mesh
       module Runners
         module Mesh
-          REGISTRY_INIT_LOCK = Mutex.new
-          private_constant :REGISTRY_INIT_LOCK
-
           extend self
           include Legion::Settings::Helper
           include Legion::Transport::Helper
@@ -82,17 +78,8 @@ module Legion
           end
 
           def publish_gossip(**)
-            expired = peer_table.expire
             registry = mesh_registry
-
-            Array(expired).each do |agent_id|
-              result = registry.unregister_agent(agent_id)
-              if result
-                log.info "[mesh] ttl-expired agent unregistered from registry: agent=#{agent_id}"
-              else
-                log.debug "[mesh] ttl-expired agent not found in registry: agent=#{agent_id}"
-              end
-            end
+            registry.expire_peers
             peers = registry.all_agents.first(settings[:gossip][:max_peers_per_message]).map do |agent|
               agent.slice(:agent_id, :capabilities, :node, :source, :status, :generation,
                           :last_seen, :registered_at).transform_values { |v| v.is_a?(Time) ? v.to_s : v }
@@ -112,6 +99,8 @@ module Legion
             conflict_agents = []
             merged = 0
             incoming_peers.each do |raw_peer|
+              next unless gossip_record?(peer: raw_peer)
+
               peer = raw_peer.transform_keys(&:to_sym)
               current = registry.agents[peer[:agent_id]]
               if peer[:node] == local_node || peer[:agent_id] == local_node || (current && current[:node] == local_node)
@@ -120,7 +109,7 @@ module Legion
                 conflict_agents << peer[:agent_id] if sender && sender != local_node
                 next
               end
-              merged += 1 if upsert_remote_peer(peer, registry)
+              merged += 1 if registry.merge_peer(peer: peer, seen_at: parse_last_seen(peer[:last_seen]))
             end
 
             if conflict_agents.any?
@@ -142,6 +131,10 @@ module Legion
 
           private
 
+          def gossip_record?(peer:)
+            peer.is_a?(Hash) && peer.keys.all? { |key| key.is_a?(String) || key.is_a?(Symbol) }
+          end
+
           # Gossip carries the whole peer list. A relay can return a registration
           # that originated here without claiming ownership of the agent.
           def local_gossip_echo?(peer:, current:, local_node:, **)
@@ -149,8 +142,12 @@ module Legion
             generation = peer[:generation]
             # Generation counters restart at one. Gossip timestamps have second precision.
             same_owner && generation.is_a?(Integer) && generation.positive? &&
-              (generation <= current[:generation] ||
-                (peer[:last_seen] && parse_last_seen(peer[:last_seen]).to_i < current[:registered_at].to_i))
+              (generation <= current[:generation] || earlier_registration?(peer: peer, current: current))
+          end
+
+          def earlier_registration?(peer:, current:)
+            seen_at = parse_last_seen(peer[:last_seen])
+            seen_at && seen_at.to_i < current[:registered_at].to_i
           end
 
           def publish_mesh_departure(agent_id:, capabilities:)
@@ -187,49 +184,23 @@ module Legion
             handle_exception(e, level: :warn, operation: :publish_mesh_conflict)
           end
 
-          def upsert_remote_peer(peer, registry)
-            peer_table.upsert(peer[:agent_id], peer)
-            local = registry.agents[peer[:agent_id]]
-            if local.nil?
-              registry.register_agent(
-                peer[:agent_id],
-                capabilities: (peer[:capabilities] || []).map(&:to_sym),
-                source:       (peer[:source] || :native).to_sym,
-                node:         peer[:node]
-              )
-              entry = registry.agents[peer[:agent_id]]
-              entry[:generation] = peer[:generation] || 1
-              entry[:last_seen] = parse_last_seen(peer[:last_seen])
-              true
-            elsif (peer[:generation] || 0) > (local[:generation] || 0)
-              local.merge!(peer.slice(:capabilities, :status, :generation))
-              local[:capabilities] = (local[:capabilities] || []).map(&:to_sym)
-              local[:last_seen] = parse_last_seen(peer[:last_seen])
-              true
-            end
-          end
-
           def parse_last_seen(value)
-            if value.nil?
-              Time.now.utc
-            elsif value.is_a?(Time)
-              value
-            else
-              Time.parse(value.to_s)
+            case value
+            when Time then value
+            when String
+              value.end_with?(' UTC') ? Time.strptime(value, '%Y-%m-%d %H:%M:%S %Z').utc : Time.iso8601(value)
             end
           rescue ArgumentError => e
             handle_exception(e, level: :warn, operation: :parse_last_seen)
-            Time.now.utc
+            nil
           end
 
           def mesh_registry(**)
-            @mesh_registry || REGISTRY_INIT_LOCK.synchronize do
-              @mesh_registry ||= Legion::Extensions::Mesh::Helpers::Registry.new # rubocop:disable Legion/Singleton/UseInstance
-            end
+            Legion::Extensions::Mesh::Helpers::Registry.instance
           end
 
           def peer_table
-            @peer_table ||= Legion::Extensions::Mesh::Helpers::PeerTable.new
+            mesh_registry.peer_table
           end
         end
       end

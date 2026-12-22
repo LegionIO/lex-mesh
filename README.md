@@ -62,6 +62,43 @@ Legion::Extensions::Mesh::Runners::Mesh.heartbeat(agent_id: "agent-42")
 # => { alive: true }
 ```
 
+### Capability checks during goal selection
+
+The hosted gossip listener, heartbeat and discovery runner share
+`Legion::Extensions::Mesh::Helpers::Registry.instance`. Standalone
+`Legion::Extensions::Mesh::Client` instances keep their own registries.
+Each newer gossip generation replaces the earlier capability set. Offline
+peers and stale or missing heartbeats cannot supply a planning signal.
+
+The default `extensions.mesh.goal_providers` list is empty. To let one
+local agent consider one advertised capability, configure a rule with
+the exact local requester, capability, remote node and remote agent ID.
+
+```json
+{
+  "extensions": {
+    "mesh": {
+      "client_name": "workstation",
+      "goal_providers": [
+        { "requester": "local-agent", "capability": "comparison", "node": "team-node", "agent_id": "reviewer" }
+      ]
+    }
+  }
+}
+```
+
+```ruby
+Legion::Extensions::Mesh::Helpers::Registry.instance.goal_capability(
+  requester: 'local-agent', capability: 'comparison'
+)
+# => { available: true, generation: 3 }
+```
+
+A missing rule, absent peer or lapsed heartbeat gives `{ available: false }`.
+This local read sends no data, requests no work and grants no authority.
+An advertisement cannot prove that a check succeeded or that a person
+prefers the method.
+
 ### Sending Messages
 
 Pass `hops:` when forwarding a message. Mesh rejects messages at or above
@@ -207,6 +244,7 @@ while retaining the other defaults.
 |---|---|---|
 | `client_name` | `nil` | Local identity for heartbeat, gossip and the preference queue. |
 | `capabilities` | `[]` | Capability names to advertise on initial local registration. |
+| `goal_providers` | `[]` | Allow a local requester to consider a specific remote capability during goal selection. |
 | `silence_timeout` | 30 seconds | The watchdog marks an agent offline when its last heartbeat is older than this limit. |
 | `routing.max_hops` | 3 | Rejects messages with this many hops or more. Zero blocks new messages and task requests. |
 | `routing.message_history_limit` | 1,000 | Keeps this many recent messages. Zero disables history. A lower limit trims history on the next read or delivery. |

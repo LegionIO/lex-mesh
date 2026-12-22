@@ -5,6 +5,7 @@
 ## [0.4.12] - 2026-12-18
 
 ### Fixed
+- Share one registry across hosted gossip, heartbeat and discovery. Apply each newer peer generation atomically, retire old capability memberships and exclude offline or stale providers. Standalone clients retain independent registries.
 - Apply current Mesh settings to routing hop limits, message retention, heartbeat expiry, gossip peer lifetimes, task deadlines and peer rate windows. Forward the hop count through `send_message` and report rejected delivery without leaving a task pending.
 - Keep the positional `parse_preference_trace` call used by earlier GAIA partner models alongside keyword calls.
 - Register Mesh defaults once for standalone and pre-discovery use. Read timers, GAIA limits, preferences, trusted peers, delegation and gossip through `extensions.mesh`, including after settings reloads. Move former top-level `mesh` overrides there.
@@ -14,6 +15,7 @@
 - Register the configured local node on its first heartbeat. Preserve registrations on later ticks, reject unknown peers and prevent gossip from claiming the local ID. Optional `extensions.mesh.capabilities` lists the capabilities to advertise at registration and defaults to an empty array.
 
 ### Added
+- `extensions.mesh.goal_providers` permits a local agent to check a named provider's availability for one capability. The read returns only availability and generation, sends no task and grants no trust or success credit.
 - Configure preference defaults, source weights, trust, peer query and cache lifetimes, index sizes, Lite delivery capacity and actor intervals under `extensions.mesh`. Standalone and hosted reads merge partial settings using `legion-settings` 1.4.5 or later.
 - Keep outstanding requests, delivery proofs and scoped event replay checks valid across changes in capacity. Increasing cache lifetimes cannot revive expired replies.
 - Document the explicit `extensions.mesh.client_name` setting needed for peer queries with LegionIO 1.9.52.
