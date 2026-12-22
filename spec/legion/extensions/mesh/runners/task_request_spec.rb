@@ -88,6 +88,29 @@ RSpec.describe Legion::Extensions::Mesh::Runners::TaskRequest do
       expect(runner.delegation_stats[:total]).to eq(0)
     end
 
+    it 'does not replace an inactive exact target with a same-named capability' do
+      registry = runner.send(:mesh_registry)
+      registry.agents['worker-1'][:status] = :offline
+      runner.register(agent_id: 'substitute', capabilities: ['worker-1'])
+      result = runner.request_task(from: 'requester', to: 'worker-1', task: 'review', payload: {})
+      expect(result).to include(success: false, reason: :no_agent_found)
+      expect(runner.pending_task_stats[:pending_count]).to eq(0)
+      expect(runner.delegation_stats[:total]).to eq(0)
+      expect(runner.mesh_status[:message_count]).to eq(0)
+    end
+
+    it 'retires both pending work and the delegation if the target vanishes during routing' do
+      allow(runner).to receive(:send_message).and_wrap_original do |send_message, **message|
+        runner.send(:mesh_registry).unregister_agent('worker-1')
+        send_message.call(**message)
+      end
+      result = runner.request_task(from: 'requester', to: 'worker-1', task: 'review', payload: {})
+      expect(result).to eq(success: false, reason: :no_live_recipient)
+      expect(runner.pending_task_stats[:pending_count]).to eq(0)
+      expect(runner.delegation_stats).to include(total: 1, active: 0)
+      expect(runner.mesh_status[:message_count]).to eq(0)
+    end
+
     it 'registers a pending request' do
       result = runner.request_task(from: 'requester', to: 'worker-1',
                                    task: 'review', payload: {}, timeout: 60)

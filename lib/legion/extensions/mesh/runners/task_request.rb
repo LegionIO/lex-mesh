@@ -16,7 +16,7 @@ module Legion
           include Legion::Extensions::Mesh::Runners::Mesh
 
           def request_task(from:, to:, task:, payload:, timeout: nil, consent_level: :execute, **)
-            target_id = resolve_target(to)
+            target_id = mesh_registry.task_target(to: to)
             return { success: false, reason: :no_agent_found, requested: to } unless target_id
 
             # Avoid retaining a delegation for each request while routing is disabled.
@@ -76,16 +76,6 @@ module Legion
           end
 
           private
-
-          def resolve_target(to)
-            return to if mesh_registry.agents.key?(to) # rubocop:disable Legion/Extension/RunnerReturnHash
-
-            agents = mesh_registry.find_by_capability(to.to_sym)
-            return nil if agents.empty? # rubocop:disable Legion/Extension/RunnerReturnHash
-
-            online = agents.select { |a| a[:status] == :online }
-            (online.empty? ? agents : online).sample[:agent_id]
-          end
 
           def task_pending
             @task_pending ||= Legion::Extensions::Mesh::Helpers::PendingRequests.new

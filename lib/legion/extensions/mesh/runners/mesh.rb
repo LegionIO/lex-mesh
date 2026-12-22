@@ -55,8 +55,12 @@ module Legion
             { sent: true, delivered_to: msg[:delivered_to], count: count }
           end
 
-          def find_agents(capability:, **)
-            agents = mesh_registry.find_by_capability(capability)
+          def find_agents(capability: nil, list: false, **)
+            agents = if list == true && capability.nil?
+                       mesh_registry.online_agents
+                     else
+                       mesh_registry.find_by_capability(capability)
+                     end
             log.debug "[mesh] find: capability=#{capability} found=#{agents.size}"
             { agents: agents.map { |a| a[:agent_id] }, count: agents.size }
           end

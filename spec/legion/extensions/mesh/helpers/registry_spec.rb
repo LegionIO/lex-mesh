@@ -325,8 +325,9 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry do
       end
 
       it 'shifts old messages when buffer exceeds 1000' do
-        1001.times { |i| registry.route_message(from: 'sender', to: "a#{i}", pattern: :unicast) }
+        1001.times { |i| registry.route_message(from: 'sender', to: 'a1', pattern: :unicast, payload: { index: i }) }
         expect(registry.messages.size).to eq(1000)
+        expect(registry.messages.first.dig(:payload, :index)).to eq(1)
       end
     end
 
@@ -335,6 +336,41 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry do
       registry.route_message(from: 'sender', pattern: :broadcast)
       after = Time.now.utc
       expect(registry.messages.last[:at]).to be_between(before, after)
+    end
+  end
+
+  describe '#live_capabilities' do
+    let(:start) { Time.utc(2026, 1, 1) }
+    let(:peer) { { agent_id: 'remote', node: 'node-a', capabilities: %i[review inspect], generation: 1, status: :online } }
+
+    before { allow(Time).to receive(:now).and_return(start) }
+
+    it 'lists only current advertisements once, including withdrawal and rejoin' do
+      registry.register_agent('local', capabilities: %i[review build])
+      expect(registry.merge_peer(peer: peer, seen_at: start)).to be(true)
+      expect(registry.live_capabilities).to eq(%i[build inspect review])
+      expect(registry.merge_peer(peer: peer.merge(generation: 2, status: :offline), seen_at: start)).to be(true)
+      expect(registry.merge_peer(peer: peer, seen_at: start)).to be(false)
+      expect(registry.live_capabilities).to eq(%i[build review])
+      expect(registry.merge_peer(peer: peer.merge(generation: 3, capabilities: [:test]), seen_at: start)).to be(true)
+      expect(registry.live_capabilities).to eq(%i[build review test])
+      registry.unregister_agent('local')
+      expect(registry.live_capabilities).to eq([:test])
+      expect(registry.merge_peer(peer: peer.except(:capabilities).merge(generation: 4), seen_at: start)).to be(true)
+      expect(registry.live_capabilities).to be_empty
+    end
+
+    it 'drops expired gossip within an otherwise valid heartbeat window' do
+      registry.merge_peer(peer: peer, seen_at: start)
+      Legion::Settings.with_overlay(extensions: { mesh: { silence_timeout: 90, gossip: { peer_ttl: 10 } } }) do
+        allow(Time).to receive(:now).and_return(start + 11)
+        expect(registry.live_capabilities).to be_empty
+        expect(registry.online_agents).to be_empty
+        expect(registry.find_by_capability(:review)).to be_empty
+        expect(registry.route_message(from: 'sender', to: 'remote')).to include(rejected: :no_live_recipient)
+        expect(registry.route_message(from: 'sender', pattern: :broadcast)).to include(rejected: :no_live_recipient)
+        expect(registry.messages).to be_empty
+      end
     end
   end
 

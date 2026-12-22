@@ -12,7 +12,7 @@ Agent-to-agent mesh communication for brain-modeled agentic AI. Provides agent r
 |---------|-------------|
 | `unicast` | Direct message to a specific agent |
 | `multicast` | Message to all agents with a given capability |
-| `broadcast` | Message to all registered agents |
+| `broadcast` | Message to all currently live agents |
 
 ## Supported Protocols
 
@@ -105,7 +105,15 @@ prefers the method.
 
 Pass `hops:` when forwarding a message. Mesh rejects messages at or above
 `routing.max_hops` with `sent: false` and `error: :max_hops_exceeded`.
+All patterns exclude offline and expired recipients. When none remain, the result is
+`{ sent: false, error: :no_live_recipient, delivered_to: [], count: 0 }`.
 Rejected messages never enter the local history.
+
+The registry records local routing decisions. A positive `sent` means that the registry
+selected at least one live target at that instant. It does not confirm network delivery,
+worker acceptance or task completion. A successful task request is pending until a
+matching reply or its deadline. A registered offline recipient cannot silently route
+to another agent through a same-named capability.
 
 ```ruby
 # Unicast to specific agent
@@ -125,7 +133,7 @@ Legion::Extensions::Mesh::Runners::Mesh.send_message(
   payload: { task: "review PR #123" }
 )
 
-# Broadcast to all registered agents
+# Broadcast to live agents
 Legion::Extensions::Mesh::Runners::Mesh.send_message(
   from: "coordinator",
   pattern: :broadcast,
@@ -139,6 +147,12 @@ Legion::Extensions::Mesh::Runners::Mesh.send_message(
 # Find all agents with a capability
 Legion::Extensions::Mesh::Runners::Mesh.find_agents(capability: :code_review)
 # => { agents: ["agent-42", "agent-7"], count: 2 }
+
+# List live agents explicitly. A nil capability alone matches nobody.
+Legion::Extensions::Mesh::Runners::Mesh.find_agents(list: true)
+
+# The hosted agent card reads the same registry, with distinct capability names.
+Legion::Extensions::Mesh::Helpers::Registry.instance.live_capabilities
 
 # Mesh status
 Legion::Extensions::Mesh::Runners::Mesh.mesh_status

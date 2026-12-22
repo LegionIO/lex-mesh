@@ -85,16 +85,23 @@ module Legion
           end
 
           def find_by_capability(capability, **)
-            return [] unless capability.is_a?(String) || capability.is_a?(Symbol)
+            @membership_lock.synchronize { live_records(ids: capability_ids(capability: capability)) }
+          end
 
-            timeout = settings[:silence_timeout]
-            Legion::Extensions::Mesh::Helpers::Validation.validate_ttl!(value: timeout, key: :silence_timeout)
+          # Project the current membership, not the historical keys of the
+          # reverse index. A retraction can leave an empty index bucket.
+          def live_capabilities(**)
             @membership_lock.synchronize do
-              now = Time.now.utc
-              @capabilities.fetch(capability.to_sym, []).filter_map do |id|
-                agent = @agents[id]
-                agent if live?(agent: agent, now: now, timeout: timeout)
-              end
+              live_records(ids: @agents.keys).flat_map { |record| record[:capabilities] }.uniq.sort
+            end
+          end
+
+          # An explicitly registered but unavailable recipient must not turn
+          # into a capability lookup for a different agent.
+          def task_target(to:, **)
+            @membership_lock.synchronize do
+              ids = @agents.key?(to) ? [to] : capability_ids(capability: to)
+              live_records(ids: ids).sample&.fetch(:agent_id)
             end
           end
 
@@ -170,17 +177,18 @@ module Legion
               pattern: pattern, payload: payload, hops: hops, at: Time.now.utc
             }
 
-            targets = case pattern
-                      when :unicast   then to ? [@agents[to]].compact : []
-                      when :multicast then capability ? find_by_capability(capability) : []
-                      when :broadcast then @agents.values
-                      else []
-                      end
-
-            msg[:delivered_to] = targets.map { |t| t[:agent_id] }
             limit = routing[:message_history_limit]
             Legion::Extensions::Mesh::Helpers::Validation.validate_count!(value: limit, key: :message_history_limit)
             @membership_lock.synchronize do
+              ids = case pattern
+                    when :unicast then [to].compact
+                    when :multicast then capability_ids(capability: capability)
+                    when :broadcast then @agents.keys
+                    else []
+                    end
+              msg[:delivered_to] = live_records(ids: ids).map { |record| record[:agent_id] }
+              return msg.merge(rejected: :no_live_recipient) if msg[:delivered_to].empty?
+
               @messages << msg
               trim_history!(limit: limit)
             end
@@ -212,10 +220,7 @@ module Legion
           end
 
           def online_agents(**)
-            timeout = settings[:silence_timeout]
-            Legion::Extensions::Mesh::Helpers::Validation.validate_ttl!(value: timeout, key: :silence_timeout)
-            now = Time.now.utc
-            all_agents.select { |agent| live?(agent: agent, now: now, timeout: timeout) }
+            @membership_lock.synchronize { live_records(ids: @agents.keys) }
           end
 
           def all_agents(**)
@@ -227,6 +232,28 @@ module Legion
           end
 
           private
+
+          def capability_ids(capability:)
+            return [] unless capability.is_a?(String) || capability.is_a?(Symbol)
+            return [] if capability.to_s.strip.empty?
+
+            @capabilities.fetch(capability.to_sym, [])
+          end
+
+          # Read and filter under the membership monitor so each result
+          # describes the same registration and heartbeat snapshot.
+          def live_records(ids:)
+            config = settings
+            return [] if config[:enabled] == false
+
+            timeout = config[:silence_timeout]
+            Legion::Extensions::Mesh::Helpers::Validation.validate_ttl!(value: timeout, key: :silence_timeout)
+            now = Time.now.utc
+            ids.filter_map do |id|
+              agent = @agents[id]
+              agent if live?(agent: agent, now: now, timeout: timeout)
+            end
+          end
 
           def valid_peer?(id:, node:, generation:)
             generation.is_a?(Integer) && generation.positive? &&

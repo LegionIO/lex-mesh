@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [0.4.13] - 2026-12-22
+
+### Fixed
+- Apply current heartbeat and gossip lifetimes under the same registry lock for capability lookup, explicit live lists, unicast, multicast and broadcast.
+- Report `sent: false` with `:no_live_recipient` on an empty route. Failed attempts consume no message-history slots. An offline direct task target cannot be replaced by an unrelated agent with a matching capability.
+
+### Added
+- Expose distinct `live_capabilities` for the host's agent card. Use `find_agents(list: true)` to request a live membership list explicitly.
+
 ## [0.4.12] - 2026-12-18
 
 ### Fixed
