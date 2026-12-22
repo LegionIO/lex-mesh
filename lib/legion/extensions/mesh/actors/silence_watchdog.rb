@@ -17,6 +17,7 @@ module Legion
 
           def time(**)
             seconds = settings[:intervals][:silence_watchdog]
+            log.debug { "action=schedule_silence_watchdog interval_seconds=#{seconds}" }
             Legion::Extensions::Mesh::Helpers::Validation.validate_duration!(value: seconds, key: :silence_watchdog)
             seconds
           end

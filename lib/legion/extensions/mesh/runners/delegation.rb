@@ -13,6 +13,8 @@ module Legion
           include Legion::Logging::Helper
 
           def delegate(from:, to:, task_context:, consent_level: :execute, parent_delegation_id: nil, **)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+            log.debug { "action=delegate from=#{from} to=#{to} consent=#{consent_level} parent=#{!parent_delegation_id.nil?}" }
             result = delegation_tracker.create(
               from:                 from,
               to:                   to,
@@ -20,40 +22,63 @@ module Legion
               consent_level:        consent_level.to_sym,
               parent_delegation_id: parent_delegation_id
             )
-            return { success: false, **result } if result[:error]
+            if result[:error]
+              log.warn "action=delegate status=rejected reason=#{result[:error]}"
+              return { success: false, **result }
+            end
 
             publish_delegation_event('delegation.created', result)
+            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+            log.info "action=delegate status=created delegation_id=#{result[:delegation_id]} depth=#{result[:depth]} elapsed_ms=#{elapsed_ms}"
             { success: true, delegation_id: result[:delegation_id], depth: result[:depth] }
           end
 
           def complete_delegation(delegation_id:, **)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+            log.debug { "action=complete_delegation delegation_id=#{delegation_id}" }
             result = delegation_tracker.complete(delegation_id)
-            return { success: false, reason: :not_found_or_inactive } unless result
+            unless result
+              log.debug 'action=complete_delegation status=skipped reason=not_found_or_inactive'
+              return { success: false, reason: :not_found_or_inactive }
+            end
 
             publish_delegation_event('delegation.completed', result)
+            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+            log.info "action=complete_delegation delegation_id=#{delegation_id} status=completed elapsed_ms=#{elapsed_ms}"
             { success: true, delegation_id: delegation_id }
           end
 
           def revoke_delegation(delegation_id:, **)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+            log.debug { "action=revoke_delegation delegation_id=#{delegation_id}" }
             result = delegation_tracker.revoke(delegation_id)
-            return { success: false, reason: :not_found_or_inactive } unless result
+            unless result
+              log.debug 'action=revoke_delegation status=skipped reason=not_found_or_inactive'
+              return { success: false, reason: :not_found_or_inactive }
+            end
 
             publish_delegation_event('delegation.revoked', result)
+            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+            log.info "action=revoke_delegation delegation_id=#{delegation_id} status=revoked elapsed_ms=#{elapsed_ms}"
             { success: true, delegation_id: delegation_id }
           end
 
           def delegation_chain(delegation_id:, **)
             chain = delegation_tracker.chain(delegation_id)
+            log.debug { "action=delegation_chain delegation_id=#{delegation_id} count=#{chain.size}" }
             { success: true, chain: chain, depth: [chain.size - 1, 0].max }
           end
 
           def agent_delegations(agent_id:, status: nil, **)
             results = delegation_tracker.for_agent(agent_id, status: status&.to_sym)
+            log.debug { "action=agent_delegations agent=#{agent_id} status=#{status} count=#{results.size}" }
             { success: true, delegations: results, count: results.size }
           end
 
           def delegation_stats(**)
-            delegation_tracker.stats.merge(success: true)
+            stats = delegation_tracker.stats
+            log.debug { "action=delegation_stats total=#{stats[:total]} active=#{stats[:active]} max_depth=#{stats[:max_depth]}" }
+            stats.merge(success: true)
           end
 
           private

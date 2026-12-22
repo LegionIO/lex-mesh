@@ -17,6 +17,7 @@ module Legion
 
           def time(**)
             seconds = settings[:intervals][:gossip]
+            log.debug { "action=schedule_gossip interval_seconds=#{seconds}" }
             Legion::Extensions::Mesh::Helpers::Validation.validate_duration!(value: seconds, key: :gossip)
             seconds
           end

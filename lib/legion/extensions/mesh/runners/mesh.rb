@@ -20,15 +20,21 @@ module Legion
           include Legion::Transport::Helper
 
           def register(agent_id:, capabilities: [], endpoint: nil, **)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+            log.debug { "action=register agent=#{agent_id} capabilities=#{capabilities.size} endpoint_present=#{!endpoint.nil?}" }
             mesh_registry.register_agent(agent_id, capabilities: capabilities, endpoint: endpoint)
-            log.info "[mesh] registered: agent=#{agent_id} capabilities=#{capabilities.join(',')}"
+            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+            log.info "[mesh] registered: agent=#{agent_id} capabilities=#{capabilities.join(',')} elapsed_ms=#{elapsed_ms}"
             { registered: true, agent_id: agent_id }
           end
 
           def unregister(agent_id:, **)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+            log.debug { "action=unregister agent=#{agent_id}" }
             result = mesh_registry.unregister_agent(agent_id)
             if result
-              log.info "[mesh] unregistered: agent=#{agent_id}"
+              elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+              log.info "[mesh] unregistered: agent=#{agent_id} elapsed_ms=#{elapsed_ms}"
               publish_mesh_departure(agent_id: agent_id, capabilities: result[:capabilities] || [])
               { unregistered: true }
             else
@@ -38,30 +44,45 @@ module Legion
           end
 
           def heartbeat(agent_id:, **)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
             result = mesh_registry.heartbeat(agent_id)
-            log.debug "[mesh] heartbeat: agent=#{agent_id} alive=#{!result.nil?}"
+            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+            log.debug "[mesh] heartbeat: agent=#{agent_id} alive=#{!result.nil?} elapsed_ms=#{elapsed_ms}"
             result ? { alive: true } : { error: :not_registered }
           end
 
           def send_message(from:, to: nil, capability: nil, pattern: :unicast, payload: {}, hops: 0, **)
-            return { error: :invalid_pattern } unless Legion::Extensions::Mesh::Helpers::Topology.valid_pattern?(pattern)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+            log.debug { "action=send_message from=#{from} to=#{to} pattern=#{pattern} capability=#{capability} hops=#{hops}" }
+            unless Legion::Extensions::Mesh::Helpers::Topology.valid_pattern?(pattern)
+              log.warn "action=send_message status=rejected reason=invalid_pattern pattern=#{pattern}"
+              return { error: :invalid_pattern }
+            end
 
             msg = mesh_registry.route_message(from: from, to: to, capability: capability,
                                               pattern: pattern, payload: payload, hops: hops)
-            return { sent: false, error: msg[:rejected], delivered_to: [], count: 0 } if msg[:rejected]
+            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+            if msg[:rejected]
+              log.warn "action=send_message status=rejected reason=#{msg[:rejected]} elapsed_ms=#{elapsed_ms}"
+              return { sent: false, error: msg[:rejected], delivered_to: [], count: 0 }
+            end
 
             count = msg[:delivered_to].size
             log.debug "[mesh] message: from=#{from} pattern=#{pattern} delivered=#{count} to=#{msg[:delivered_to].join(',')}"
+            log.info "action=send_message status=routed pattern=#{pattern} recipients=#{count} elapsed_ms=#{elapsed_ms}"
             { sent: true, delivered_to: msg[:delivered_to], count: count }
           end
 
           def find_agents(capability: nil, list: false, **)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+            log.debug { "action=find_agents capability=#{capability} list=#{list}" }
             agents = if list == true && capability.nil?
                        mesh_registry.online_agents
                      else
                        mesh_registry.find_by_capability(capability)
                      end
-            log.debug "[mesh] find: capability=#{capability} found=#{agents.size}"
+            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+            log.debug "[mesh] find: capability=#{capability} found=#{agents.size} elapsed_ms=#{elapsed_ms}"
             { agents: agents.map { |a| a[:agent_id] }, count: agents.size }
           end
 
@@ -74,7 +95,10 @@ module Legion
           end
 
           def expire_silent_agents(**)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
             expired = mesh_registry.expire_silent_agents
+            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+            log.debug { "action=expire_silent_agents expired=#{expired.size} elapsed_ms=#{elapsed_ms}" }
             expired.each do |agent_id|
               log.info "[mesh] expired silent agent: #{agent_id}"
             end
@@ -82,15 +106,27 @@ module Legion
           end
 
           def publish_gossip(**)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
             registry = mesh_registry
             registry.expire_peers
-            peers = registry.all_agents.first(settings[:gossip][:max_peers_per_message]).map do |agent|
+            limit = settings[:gossip][:max_peers_per_message]
+            log.debug { "action=publish_gossip max_peers=#{limit}" }
+            peers = registry.all_agents.first(limit).map do |agent|
               agent.slice(:agent_id, :capabilities, :node, :source, :status, :generation,
                           :last_seen, :registered_at).transform_values { |v| v.is_a?(Time) ? v.to_s : v }
             end
 
             @gossip_round = (@gossip_round || 0) + 1
-            publish_gossip_message(peers)
+            publication = publish_gossip_message(peers)
+            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+            details = "action=publish_gossip round=#{@gossip_round} peers=#{peers.size} elapsed_ms=#{elapsed_ms}"
+            if publication.is_a?(Hash) && publication[:reason] == :no_transport
+              log.debug "#{details} status=skipped reason=no_transport"
+            elsif publication.is_a?(Hash) && publication[:accepted] == false
+              log.warn "#{details} status=#{publication[:status]} accepted=false"
+            else
+              log.info "#{details} status=submitted"
+            end
             { success: true, peers_broadcast: peers.size, gossip_round: @gossip_round }
           rescue IOError, SystemCallError, Timeout::Error, Legion::Transport::EncryptionNotReady, Legion::Transport::PayloadTooLarge => e
             handle_exception(e, level: :warn, operation: :publish_gossip)
@@ -98,6 +134,8 @@ module Legion
           end
 
           def merge_gossip(incoming_peers:, sender: nil, **)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+            log.debug { "action=merge_gossip sender=#{sender} incoming=#{incoming_peers.size}" }
             registry = mesh_registry
             local_node = settings[:client_name]
             conflict_agents = []
@@ -121,14 +159,18 @@ module Legion
                                     conflict_agents: conflict_agents)
             end
 
+            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+            log.info "action=merge_gossip incoming=#{incoming_peers.size} merged=#{merged} conflicts=#{conflict_agents.size} elapsed_ms=#{elapsed_ms}"
             { success: true, merged: merged, total_peers: incoming_peers.size, conflicts: conflict_agents.size }
           end
 
           def dispatch_gossip_message(type: nil, sender: nil, peers: [], **)
+            log.debug { "action=dispatch_gossip_message type=#{type} sender=#{sender}" }
             case type
             when 'mesh_gossip'
               merge_gossip(incoming_peers: peers, sender: sender)
             else
+              log.warn "action=dispatch_gossip_message status=rejected reason=unknown_type type=#{type}"
               { success: false, error: "unknown gossip message type: #{type}" }
             end
           end
@@ -157,16 +199,20 @@ module Legion
           def publish_mesh_departure(agent_id:, capabilities:)
             return unless transport_connected?
 
-            Legion::Extensions::Mesh::Transport::Messages::MeshDeparture.new(
+            result = Legion::Extensions::Mesh::Transport::Messages::MeshDeparture.new(
               agent_id: agent_id, capabilities: capabilities
             ).publish
-            log.debug "[mesh] departure signal published: agent=#{agent_id}"
+            if result.is_a?(Hash) && result[:accepted] == false
+              log.warn "action=publish_mesh_departure agent=#{agent_id} status=#{result[:status]} accepted=false"
+            else
+              log.debug "[mesh] departure signal published: agent=#{agent_id}"
+            end
           rescue IOError, SystemCallError, Timeout::Error, Legion::Transport::EncryptionNotReady, Legion::Transport::PayloadTooLarge => e
             handle_exception(e, level: :warn, operation: :publish_mesh_departure)
           end
 
           def publish_gossip_message(peers)
-            return unless transport_connected?
+            return { status: :skipped, reason: :no_transport } unless transport_connected?
 
             Legion::Extensions::Mesh::Transport::Messages::Gossip.new(
               sender:       settings[:client_name],

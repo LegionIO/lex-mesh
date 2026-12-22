@@ -35,7 +35,7 @@ begin
   gossip.activate
   peers = [
     { agent_id: 'host-agent', node: 'host-agent', generation: 1, capabilities: ['other'] },
-    { agent_id: 'remote-agent', node: 'relay', generation: 1, capabilities: ['review'] }
+    { agent_id: 'remote-agent', node: 'relay', generation: 1, status: :online, last_seen: Time.now.utc.to_s, capabilities: ['review'] }
   ]
   Legion::Extensions::Mesh::Transport::Messages::Gossip.new(sender: 'relay', peers: peers).publish
   raise 'remote peer missing' unless Legion::Extensions::Mesh::Runners::Mesh.find_agents(capability: :review)[:agents] == ['remote-agent']

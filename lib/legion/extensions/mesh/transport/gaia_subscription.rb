@@ -14,11 +14,17 @@ module Legion
         # constructs pooled subscriptions without consulting enabled? first.
         module GaiaSubscription
           def initialize(**)
-            return unless enabled?
+            unless enabled?
+              log.debug { "action=gaia_subscribe role=#{role} status=skipped reason=disabled_or_unavailable" }
+              return
+            end
 
             @delivery = Object.new.freeze
             @session = Legion::Extensions::Mesh::Helpers::GaiaRouter.claim(role: role, actor: self, delivery: @delivery)
-            return unless @session
+            unless @session
+              log.debug { "action=gaia_subscribe role=#{role} status=skipped reason=no_claim" }
+              return
+            end
 
             @proofs = {}
             @lock = Mutex.new
@@ -48,6 +54,8 @@ module Legion
             return unless current? && @queue
             return if @prepared && channels_open?
 
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+            log.debug { "action=gaia_prepare role=#{role} lite=#{transport_lite_mode?}" }
             @prepared = false
             @consumer = nil
             @dedicated_channel = create_dedicated_channel
@@ -61,6 +69,9 @@ module Legion
             end
             bind_live_queue
             @prepared = channels_open?
+            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+            log.debug { "action=gaia_prepare role=#{role} prepared=#{@prepared} elapsed_ms=#{elapsed_ms}" }
+            @prepared
           ensure
             cancel if @session && !@prepared
           end
@@ -68,6 +79,7 @@ module Legion
           def activate(**)
             return unless current? && @prepared && !@active
 
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
             prepare unless channels_open?
             return unless @prepared && @session
 
@@ -80,6 +92,13 @@ module Legion
               super()
             end
             @activated = !@consumer.nil? && @queue.channel.open?
+            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+            if @activated
+              log.info "action=gaia_subscribe role=#{role} status=active elapsed_ms=#{elapsed_ms}"
+            else
+              log.warn "action=gaia_subscribe role=#{role} status=failed elapsed_ms=#{elapsed_ms}"
+            end
+            @activated
           ensure
             # A failed activation never enters the host's shutdown list.
             cancel if @session && !@activated
@@ -88,6 +107,7 @@ module Legion
           def cancel(**)
             return true unless @session
 
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
             @active = false
             if @activated && !transport_lite_mode?
               super()
@@ -95,6 +115,8 @@ module Legion
               @consumer&.cancel if transport_lite_mode?
               @dedicated_channel.close if @dedicated_channel&.open?
             end
+            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+            log.info "action=gaia_cancel role=#{role} status=stopped elapsed_ms=#{elapsed_ms}"
             true
           ensure
             begin
@@ -135,11 +157,21 @@ module Legion
           end
 
           def accept(payload:, delivery:, **)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
             session = @session
-            return { success: false, reason: :inactive } unless @active && current? && @delivery.equal?(delivery)
+            unless @active && current? && @delivery.equal?(delivery)
+              log.debug { "action=gaia_deliver role=#{role} status=skipped reason=inactive" }
+              return { success: false, reason: :inactive }
+            end
 
             result = session.accept(payload: payload, delivery: delivery)
-            return result if result[:success]
+            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+            if result[:success]
+              log.info "action=gaia_deliver role=#{role} status=accepted elapsed_ms=#{elapsed_ms}"
+              return result
+            end
+
+            log.warn "action=gaia_deliver role=#{role} status=rejected reason=#{result[:reason]} elapsed_ms=#{elapsed_ms}"
             raise IOError, 'GAIA output delivery failed' if result[:reason] == :delivery_failed && role == :router && !transport_lite_mode?
 
             raise Legion::Extensions::Actors::UnrecoverableMessageError, 'GAIA frame rejected'
@@ -206,13 +238,18 @@ module Legion
 
           # Subscription calls this protocol with three positional arguments.
           def process_message(message, metadata, delivery_info, **)
+            log.debug { "action=gaia_decode role=#{role} active=#{@active == true}" }
             unless current? && @active && correct_route?(delivery_info, metadata)
+              log.warn "action=gaia_decode role=#{role} reason=inactive_or_misrouted"
               raise Legion::Extensions::Actors::UnrecoverableMessageError, 'Inactive or misrouted GAIA delivery'
             end
 
             if transport_lite_mode?
               sender = @lock.synchronize { @proofs.delete(Digest::SHA256.digest(message)) }
-              raise Legion::Extensions::Actors::UnrecoverableMessageError, 'Unverified local GAIA delivery' unless sender&.active?
+              unless sender&.active?
+                log.warn "action=gaia_decode role=#{role} reason=unverified_local_delivery"
+                raise Legion::Extensions::Actors::UnrecoverableMessageError, 'Unverified local GAIA delivery'
+              end
 
               payload = json_load(message)
             else
@@ -221,7 +258,10 @@ module Legion
               payload = Legion::Extensions::Mesh::Helpers::GaiaRouter::BrokerFrame.open(
                 message: message, metadata: metadata, sender: role == :agent ? :router : :agent, tenant_id: @queue.tenant_id
               )
-              raise Legion::Extensions::Actors::UnrecoverableMessageError, 'Unauthenticated GAIA frame' unless payload
+              unless payload
+                log.warn "action=gaia_decode role=#{role} reason=unauthenticated_frame"
+                raise Legion::Extensions::Actors::UnrecoverableMessageError, 'Unauthenticated GAIA frame'
+              end
             end
 
             { payload: payload, delivery: @delivery }

@@ -239,6 +239,16 @@ Mesh refuses private reads and writes on those hosts and still permits scoped er
 
 The result contains `preferences` by domain and the remaining `recall` data. Evidence joins a typed setting only through a shared source or explicit fact reference in that domain. A matching topic alone carries no authority. Unrelated free text stays in the data channel. Private records and profiles with learned sources cannot enter the peer cache.
 
+## Operation logs
+
+Use debug logs to inspect actor intervals, routing inputs, trust decisions and
+preference counts. Info events include elapsed milliseconds for local routes,
+task replies, delegations, preference selection and GAIA delivery. For a
+private GAIA frame, `action=gaia_publish` reports the transport result and
+`action=gaia_deliver` reports the receiving bridge's decision. A successful
+publication alone does not establish delivery. Warnings identify rejected
+routes, unavailable listeners and failed submissions.
+
 ## Deployment settings
 
 Configure Mesh under `extensions.mesh`. Move any existing `mesh.gossip`,

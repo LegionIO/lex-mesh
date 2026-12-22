@@ -11,6 +11,7 @@
 - Report `sent: false` with `:no_live_recipient` on an empty route. Failed attempts consume no message-history slots. An offline direct task target cannot be replaced by an unrelated agent with a matching capability.
 
 ### Added
+- Report routing, delegation, discovery, preference decisions and GAIA handoff timings through Legion's native logger. Distinguish publication from receiver acceptance and report failed submissions.
 - Expose distinct `live_capabilities` for the host's agent card. Use `find_agents(list: true)` to request a live membership list explicitly.
 
 ## [0.4.12] - 2026-12-18

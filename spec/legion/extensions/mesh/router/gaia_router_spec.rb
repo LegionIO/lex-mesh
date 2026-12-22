@@ -132,6 +132,8 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::GaiaRouter do
     allow(Legion::Transport::Exchanges::Agent).to receive(:cached_instance).and_return(exchange)
     allow(Legion::Crypt).to receive(:cs).and_return(SecureRandom.random_bytes(32))
     allow(Legion::Transport::Spool).to receive(:write).and_raise('private frames must not be spooled')
+    allow(router.log).to receive(:warn)
+    allow(router.log).to receive(:info)
     results = [{ accepted: false, status: :unroutable }, { accepted: false, status: :failed }, { accepted: true, status: :accepted }]
     expect(Legion::Transport::Publisher).to receive(:publish).exactly(3).times do |options|
       expect(options).to include(exchange: exchange, publisher_confirm: true, mandatory: true)
@@ -149,6 +151,9 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::GaiaRouter do
     Legion::Settings.with_overlay({ crypt: { cs_encrypt_ready: true } }) do
       outcomes = Array.new(3) { router.publish_input(frame: input, worker_id: 'worker-a', routing_key: 'untrusted', spool: true) }
       expect(outcomes.map { |row| row[:success] }).to eq([false, false, true])
+      prefix = 'action=gaia_publish role=router target=agent'
+      expect(router.log).to have_received(:warn).with(a_string_including("#{prefix} reason=publish_failed elapsed_ms=")).twice
+      expect(router.log).to have_received(:info).with(a_string_including("#{prefix} status=accepted elapsed_ms=")).once
     end
   end
 
@@ -261,6 +266,19 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::GaiaRouter do
       actor.prepare
       actor.activate
       expect(actor.ready?).to be(true)
+    end
+
+    it 'reports subscription activation and the actual bridge outcome separately' do
+      allow(actor.log).to receive(:info)
+      allow(actor.log).to receive(:warn)
+      activate
+      allow(receiver).to receive(:route_outbound).and_return({ delivered: true }, { delivered: false, reason: :unmatched_reply })
+      envelope = actor.send(:process_message, encrypted[:enciphered_message], metadata, info)
+      expect(actor.runner_class.receive(**envelope)).to eq(success: true)
+      expect { actor.runner_class.receive(**envelope) }.to raise_error(Legion::Extensions::Actors::UnrecoverableMessageError)
+      expect(actor.log).to have_received(:info).with(a_string_including('action=gaia_subscribe role=router status=active elapsed_ms=')).once
+      expect(actor.log).to have_received(:info).with(a_string_including('action=gaia_deliver role=router status=accepted elapsed_ms=')).once
+      expect(actor.log).to have_received(:warn).with(a_string_including('action=gaia_deliver role=router status=rejected reason=invalid_reply')).once
     end
 
     it 'declares a temporary ownership queue and binds the receiving channel before activation' do

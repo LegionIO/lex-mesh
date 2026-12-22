@@ -25,6 +25,7 @@ module Legion
 
           class << self
             include Legion::Settings::Helper
+            include Legion::Logging::Helper
 
             def valid_worker_id?(worker_id:, **)
               worker_id.is_a?(String) && worker_id.ascii_only? && WORKER_ID.match?(worker_id) &&
@@ -51,13 +52,18 @@ module Legion
                 raise ArgumentError, 'invalid GAIA worker allowlist'
               end
 
-              @lock.synchronize do
+              started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+              log.debug { "action=gaia_attach role=#{role} allowed_workers=#{allowed_worker_ids.size}" }
+              attached = @lock.synchronize do
                 raise ArgumentError, 'GAIA role already attached' if @sessions.key?(role)
 
                 @sessions[role] = Legion::Extensions::Mesh::Helpers::GaiaRouter::Session.new(
                   role: role, receiver: receiver, worker_id: worker_id, allowed_worker_ids: allowed_worker_ids
                 )
               end
+              elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+              log.info "action=gaia_attach role=#{role} status=attached elapsed_ms=#{elapsed_ms}"
+              attached
             end
 
             def session(role:, **)
@@ -71,8 +77,9 @@ module Legion
                 return false unless @sessions[session.role].equal?(session)
 
                 @sessions.delete(session.role)
-                true
               end
+              log.info "action=gaia_detach role=#{session.role} status=detached"
+              true
             end
 
             # A loaded extension can be configured for many workers. These queues
@@ -106,7 +113,10 @@ module Legion
 
             def receive(role:, delivery:, payload:, **)
               actor = listener(role: role, delivery: delivery) if delivery
-              return { success: false, reason: :unauthorized } unless actor
+              unless actor
+                log.warn "action=gaia_receive role=#{role} status=rejected reason=unauthorized"
+                return { success: false, reason: :unauthorized }
+              end
 
               actor.accept(payload: payload, delivery: delivery)
             end

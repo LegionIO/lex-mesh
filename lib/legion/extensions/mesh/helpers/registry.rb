@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'monitor'
+require 'legion/logging/helper'
 require 'legion/extensions/mesh/helpers/peer_table'
 require 'legion/extensions/mesh/helpers/validation'
 
@@ -10,6 +11,7 @@ module Legion
       module Helpers
         class Registry
           include Legion::Settings::Helper
+          include Legion::Logging::Helper
 
           INSTANCE_LOCK = Mutex.new
           private_constant :INSTANCE_LOCK
@@ -141,10 +143,16 @@ module Legion
             config = settings
             allowed = config[:goal_providers]
             Legion::Extensions::Mesh::Helpers::Validation.validate_goal_providers!(providers: allowed)
-            return { available: false } if allowed.empty? || config[:enabled] == false || config[:client_name].to_s.strip.empty?
+            log.debug { "action=goal_capability capability=#{capability} rules=#{allowed.size}" }
+            if allowed.empty? || config[:enabled] == false || config[:client_name].to_s.strip.empty?
+              log.debug 'action=goal_capability available=false reason=disabled_or_unconfigured'
+              return { available: false }
+            end
 
             silence = config[:silence_timeout]
             Legion::Extensions::Mesh::Helpers::Validation.validate_ttl!(value: silence, key: :silence_timeout)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+            result = { available: false }
             @membership_lock.synchronize do
               now = Time.now.utc
               allowed.each do |rule|
@@ -156,10 +164,13 @@ module Legion
                 next unless @peer_table.get(rule[:agent_id])&.fetch(:generation) == peer[:generation]
                 next unless live?(agent: peer, now: now, timeout: silence)
 
-                return { available: true, generation: peer[:generation] }
+                result = { available: true, generation: peer[:generation] }
+                break
               end
-              { available: false }
             end
+            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+            log.debug { "action=goal_capability available=#{result[:available]} generation=#{result[:generation]} elapsed_ms=#{elapsed_ms}" }
+            result
           end
 
           def route_message(from:, to: nil, capability: nil, pattern: :unicast, payload: {}, hops: 0, **)
