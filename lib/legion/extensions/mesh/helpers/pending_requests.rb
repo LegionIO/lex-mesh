@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'concurrent/atomic/atomic_reference'
 require 'legion/extensions/mesh/helpers/validation'
 
 module Legion
@@ -9,32 +10,35 @@ module Legion
         class PendingRequests
           include Legion::Settings::Helper
 
-          HOST_LOCK = Mutex.new
-          private_constant :HOST_LOCK
+          Owner = ::Data.define(:client_name, :listener, :requests)
+          HOST = Concurrent::AtomicReference.new
+          private_constant :Owner, :HOST
 
           # A sender may register before the first listener finishes binding.
           # A different node or replacement listener starts a fresh lifetime.
           def self.hosted(client_name:, listener: nil, **)
             name = client_name.to_s
-            HOST_LOCK.synchronize do
-              if @node != name || (listener && @listener && !@listener.equal?(listener))
-                @hosted&.retire!
-                @hosted = new
-                @node = name.dup.freeze
-                @listener = nil
+            previous = nil
+            owner = HOST.update do |current|
+              previous = current
+              if current.nil? || current.client_name != name || (listener && current.listener && !current.listener.equal?(listener))
+                Owner.new(name.dup.freeze, listener, new)
+              elsif listener && current.listener.nil?
+                current.with(listener: listener)
+              else
+                current
               end
-              @listener = listener if listener
-              @hosted
             end
+            # The update block can retry. Retire only the owner actually replaced.
+            previous.requests.retire! if previous && !previous.requests.equal?(owner.requests)
+            owner.requests
           end
 
           def self.detach(listener:, **)
-            HOST_LOCK.synchronize do
-              next unless listener && @listener.equal?(listener)
+            current = HOST.get
+            return unless listener && current && current.listener.equal?(listener)
 
-              @hosted.retire!
-              @hosted = @node = @listener = nil
-            end
+            current.requests.retire! if HOST.compare_and_set(current, nil)
           end
 
           def initialize(default_ttl: nil, **)

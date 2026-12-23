@@ -25,7 +25,7 @@ lib/legion/extensions/mesh/
     topology.rb            # PROTOCOLS, PATTERNS, constants, valid_protocol?, valid_pattern?
     registry.rb            # Registry class - agents hash, capabilities index, messages buffer
     preference_profile.rb  # PreferenceProfile - resolve, store, clear, preference_instructions
-    pending_requests.rb    # Thread-safe (Mutex) tracker for async RPC by correlation_id with TTL
+    pending_requests.rb    # Atomic listener ownership and pending requests by correlation ID with TTL
     delegation.rb          # Delegation class - create, complete, revoke, depth enforcement, consent validation
     peer_table.rb          # PeerTable class - TTL-aware peer tracking with Mutex
     peer_verify.rb         # PeerVerify module - Ed25519 message signing and verification
@@ -128,7 +128,7 @@ Agent-to-agent preference query via AMQP RPC over the `agent` exchange (from `le
 4. Target publishes `PreferenceResponse` back to the requesting agent's `reply_to` queue
 5. Requester's `handle_preference_response` resolves the pending callback with the profile
 
-**PendingRequests**: Thread-safe tracker (Mutex-based, no `concurrent-ruby` dependency). Keyed by `correlation_id`, each entry has a TTL (default 30s). `expire_pending_requests` cleans up stale entries.
+**PendingRequests** uses a `Concurrent::AtomicReference` to hand off the hosted tracker when listeners change. Each tracker protects its own callbacks by correlation ID. Requests use `preferences.query_ttl` unless given an explicit TTL. `expire_pending_requests` cleans up stale entries.
 
 **Transport**: Message classes are loaded conditionally (`if defined?(Legion::Transport)`) to allow standalone use without RabbitMQ.
 

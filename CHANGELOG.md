@@ -7,6 +7,7 @@
 ### Fixed
 - Let the host drain active gossip, preference and GAIA callbacks during Lite shutdown or reload. Keep the existing cancellation path on hosts before LegionIO 1.9.61.
 - Share pending preference callbacks across the current node's hosted runners, listener and expiry job. Keep concurrent first registrations, retire callbacks when the node or listener changes and isolate standalone clients.
+- Switch listener ownership atomically so new preference requests can proceed while the previous listener clears its callbacks.
 - Recheck a selected worker's requested capability before recording the local route. If the worker withdraws it, cancel the pending task and revoke its delegation.
 - Apply current heartbeat and gossip lifetimes under the same registry lock for capability lookup, explicit live lists, unicast, multicast and broadcast.
 - Report `sent: false` with `:no_live_recipient` on an empty route. Failed attempts consume no message-history slots. An offline direct task target cannot be replaced by an unrelated agent with a matching capability.

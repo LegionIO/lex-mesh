@@ -199,9 +199,10 @@ returns defaults and releases the pending callback. An accepted request still
 needs a matching peer reply before its deadline. Hosted senders, the listener
 and the expiry job share pending callbacks for the configured node. The first
 listener keeps registrations made during startup. Changing the node or
-replacing or stopping the listener retires its callbacks. A late cancellation
-from the old listener leaves the replacement intact. Callbacks stay in memory
-and run once after the matching profile is cached. Each standalone
+replacing or stopping the listener retires its callbacks. The replacement
+accepts new requests while the old listener clears its callbacks. A late
+cancellation from the old listener leaves the replacement intact. Callbacks
+stay in memory and run once after the matching profile is cached. Each standalone
 `Legion::Extensions::Mesh::Client` owns its own pending requests, so direct
 callers must dispatch the reply to the same client.
 
