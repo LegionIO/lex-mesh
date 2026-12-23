@@ -138,6 +138,7 @@ module Legion
 
             payload = message.message
             return false if role == :agent && payload[:worker_id] != session.worker_id
+            return false if payload.key?(:kind) && !(session.delivery_receipts? && sender.delivery_receipts?)
 
             key = Digest::SHA256.digest(json_dump(payload))
             limit = settings[:gaia_router][:max_pending]

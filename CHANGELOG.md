@@ -14,6 +14,7 @@
 - Report `sent: false` with `:no_live_recipient` on an empty route. Failed attempts consume no message-history slots. An offline direct task target cannot be replaced by an unrelated agent with a matching capability.
 
 ### Added
+- Support opt-in Teams delivery receipts on the existing authenticated GAIA worker route. Require a matching worker and an unexpired receipt. Keep receipts separate from conversation input and reject ambiguous channel delivery without retrying the send.
 - Emit a versioned `mesh.departure` when an agent unregisters or a previously live peer expires. Let an approved requester check one recent loss locally, with bounded retention and no warning after rejoin or when an alternative is live.
 - Report routing, delegation, discovery, preference decisions and GAIA handoff timings through Legion's native logger. Distinguish publication from receiver acceptance and report failed submissions.
 - Expose distinct `live_capabilities` for the host's agent card. Use `find_agents(list: true)` to request a live membership list explicitly.

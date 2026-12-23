@@ -1,11 +1,12 @@
 # frozen_string_literal: true
 
 class MeshFixtureReceiver
-  attr_reader :inputs, :outputs
+  attr_reader :inputs, :outputs, :receipts
 
   def initialize(**)
     @inputs = []
     @outputs = []
+    @receipts = []
   end
 
   def ingest_from_payload(payload:, session:, **)
@@ -17,12 +18,17 @@ class MeshFixtureReceiver
     @outputs << [payload, session]
     { delivered: true }
   end
+
+  def confirm_delivery(payload:, session:, **)
+    @receipts << [payload, session]
+    { success: true, confirmed: true }
+  end
 end
 
 # Run the same role, delivery, replay and shutdown checks with either loader.
 module MeshDeliveryCases
   class << self
-    def run(**)
+    def run(**, &)
       raise 'only the in-process transport is permitted here' unless Legion::Transport::Connection.lite_mode?
 
       Legion::Transport::Connection.setup
@@ -50,6 +56,7 @@ module MeshDeliveryCases
 
       cancel_frame_subscriptions(actors: router_only)
       router.close!
+      check_receipts(receiver: receiver, &)
       Legion::Settings[:extensions][:mesh][:runners] = { gaia_inbound: { enabled: false } }
       agent = Legion::Extensions::Mesh::Helpers::GaiaRouter.attach(role: :agent, receiver: receiver, worker_id: 'worker-a')
       raise 'disabled actor started' unless yield.empty?
@@ -135,6 +142,31 @@ module MeshDeliveryCases
 
       agent.close!
       raise 'stale attachment' if router.publish_input(frame: input, worker_id: 'worker-a')[:success]
+    end
+
+    def check_receipts(receiver:)
+      receipt = { kind: 'teams_delivery_v1', id: 'output-2', worker_id: 'worker-a', in_reply_to: 'message-2',
+                  binding: 'a' * 64, response_id: 'teams-message', expires_at: Time.now.to_i + 60 }
+      [[true, false], [false, true], [true, true]].each do |send, receive|
+        router = Legion::Extensions::Mesh::Helpers::GaiaRouter.attach(
+          role: :router, receiver: receiver, allowed_worker_ids: ['worker-a'], delivery_receipts: send
+        )
+        agent = Legion::Extensions::Mesh::Helpers::GaiaRouter.attach(
+          role: :agent, receiver: receiver, worker_id: 'worker-a', delivery_receipts: receive
+        )
+        actors = yield
+        check_actors(actors: actors)
+        accepted = router.publish_receipt(receipt: receipt, worker_id: 'worker-a')[:success]
+        raise 'receipt opt-in ignored' unless accepted == (send && receive)
+
+        Legion::Extensions::Mesh::Transport::Messages::GaiaInboundReceive.new(frame: receipt).publish
+        raise 'receipt became a conversation' unless receiver.inputs.one? && receiver.outputs.one?
+        raise 'receipt missing, misdirected or replayed' unless receiver.receipts == (accepted ? [[receipt, agent]] : [])
+
+        cancel_frame_subscriptions(actors: actors)
+        agent.close!
+        router.close!
+      end
     end
 
     def cancel_frame_subscriptions(actors:, **)

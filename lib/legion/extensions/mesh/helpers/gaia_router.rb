@@ -18,6 +18,7 @@ module Legion
                             auth_context metadata received_at principal_id worker_id route_token routed_at].freeze
           OUTPUT_FIELDS = %i[id content content_type channel_id in_reply_to session_continuity_id channel_hints
                              metadata created_at worker_id route_token].freeze
+          RECEIPT_FIELDS = %i[kind id worker_id in_reply_to binding response_id expires_at].freeze
 
           @lock = Mutex.new
           @sessions = Concurrent::Hash.new
@@ -44,7 +45,7 @@ module Legion
               config[:remote_invocable] != false
             end
 
-            def attach(role:, receiver:, worker_id: nil, allowed_worker_ids: [], **)
+            def attach(role:, receiver:, worker_id: nil, allowed_worker_ids: [], delivery_receipts: false, **)
               raise ArgumentError, 'unknown GAIA role' unless %i[agent router].include?(role)
               raise ArgumentError, 'missing GAIA receiver' unless receiver
               raise ArgumentError, 'invalid GAIA worker' if role == :agent && !valid_worker_id?(worker_id: worker_id)
@@ -58,7 +59,8 @@ module Legion
                 raise ArgumentError, 'GAIA role already attached' if @sessions.key?(role)
 
                 @sessions[role] = Legion::Extensions::Mesh::Helpers::GaiaRouter::Session.new(
-                  role: role, receiver: receiver, worker_id: worker_id, allowed_worker_ids: allowed_worker_ids
+                  role: role, receiver: receiver, worker_id: worker_id, allowed_worker_ids: allowed_worker_ids,
+                  delivery_receipts: delivery_receipts
                 )
               end
               elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
@@ -124,7 +126,7 @@ module Legion
             def valid_frame?(role:, payload:, **)
               return false unless payload.is_a?(Hash) && payload.keys.all?(Symbol)
               return false unless valid_worker_id?(worker_id: payload[:worker_id])
-              return false unless payload[:route_token].is_a?(String) && payload[:route_token].ascii_only? && ROUTE_TOKEN.match?(payload[:route_token])
+              return false unless digest?(payload[:route_token])
               return false unless label?(payload[:id]) && label?(payload[:channel_id]) && !payload[:content].nil?
               return false unless payload[:metadata].nil? || payload[:metadata].is_a?(Hash)
 
@@ -135,7 +137,28 @@ module Legion
               end
             end
 
+            # Receipts correlate one completed delivery. No text, identity,
+            # route token or destination can be supplied by this operation.
+            def valid_receipt?(payload:, **)
+              return false unless payload.is_a?(Hash) && payload.size == RECEIPT_FIELDS.size && (payload.keys - RECEIPT_FIELDS).empty?
+              return false unless payload[:kind] == Legion::Extensions::Mesh::Transport::Messages::GaiaInboundReceive::RECEIPT_KIND
+              return false unless valid_worker_id?(worker_id: payload[:worker_id]) && digest?(payload[:binding])
+              return false unless payload[:expires_at].is_a?(Integer) && payload[:expires_at] > Time.now.to_i
+
+              receipt_id?(payload[:id], 512) && receipt_id?(payload[:in_reply_to], 512) && receipt_id?(payload[:response_id], 256)
+            end
+
             private
+
+            def receipt_id?(value, limit)
+              value.is_a?(String) && value.bytesize.between?(1, limit) && value.valid_encoding? &&
+                (value.encoding == Encoding::UTF_8 || value.ascii_only?) &&
+                !value.match?(/[[:cntrl:]]|\A[[:space:]]|[[:space:]]\z/)
+            end
+
+            def digest?(value)
+              value.is_a?(String) && value.ascii_only? && ROUTE_TOKEN.match?(value)
+            end
 
             def valid_input?(payload)
               return false unless (payload.keys - INPUT_FIELDS).empty? && label?(payload[:received_at]) && label?(payload[:routed_at])

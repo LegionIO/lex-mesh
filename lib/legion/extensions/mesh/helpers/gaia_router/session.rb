@@ -17,11 +17,16 @@ module Legion
 
             attr_reader :role, :worker_id
 
-            def initialize(role:, receiver:, worker_id:, allowed_worker_ids:, **)
+            def initialize(role:, receiver:, worker_id:, allowed_worker_ids:, delivery_receipts: false, **)
               @role = role
               @receiver = receiver
               @worker_id = worker_id&.dup&.freeze
               @allowed = allowed_worker_ids.map { |id| id.dup.freeze }.freeze
+              @delivery_receipts = delivery_receipts == true
+            end
+
+            def delivery_receipts?(**)
+              @delivery_receipts
             end
 
             def active?(**)
@@ -68,6 +73,18 @@ module Legion
               publish(frame: frame, target: :router)
             end
 
+            def publish_receipt(receipt:, worker_id:, **)
+              return { success: false, reason: :not_started } unless active?
+              return { success: false, reason: :not_allowed } unless @role == :router && delivery_receipts? && permitted?(worker_id)
+              unless Legion::Extensions::Mesh::Helpers::GaiaRouter.valid_receipt?(payload: receipt) && receipt[:worker_id] == worker_id
+                return { success: false, reason: :invalid_receipt }
+              end
+
+              # The signing key can arrive after the caller's buffers change.
+              snapshot = receipt.transform_values { |value| value.dup.freeze }.freeze
+              publish(frame: snapshot, target: :agent)
+            end
+
             def broker_configured?(**)
               return Legion::Extensions::Mesh::Helpers::GaiaRouter::BrokerFrame.configured?(worker_id: @worker_id) if @role == :agent
 
@@ -85,6 +102,7 @@ module Legion
                 return { success: false, reason: :unauthorized }
               end
 
+              return accept_receipt(payload: payload) if payload.is_a?(Hash) && payload.key?(:kind)
               return { success: false, reason: :invalid_frame } unless Legion::Extensions::Mesh::Helpers::GaiaRouter.valid_frame?(role: @role, payload: payload)
               return { success: false, reason: :not_allowed } unless permitted?(payload[:worker_id])
 
@@ -94,7 +112,7 @@ module Legion
               else
                 result = @receiver.route_outbound(payload: payload, session: self)
                 return { success: true } if accepted?(result, :delivered)
-                if result.is_a?(Hash) && %i[stale_session invalid_frame unmatched_reply not_started].include?(result[:reason])
+                if result.is_a?(Hash) && %i[stale_session invalid_frame unmatched_reply not_started unconfirmed_delivery].include?(result[:reason])
                   return { success: false, reason: :invalid_reply }
                 end
               end
@@ -103,6 +121,16 @@ module Legion
             end
 
             private
+
+            def accept_receipt(payload:)
+              return { success: false, reason: :not_allowed } unless @role == :agent && delivery_receipts? && permitted?(payload[:worker_id])
+              return { success: false, reason: :invalid_receipt } unless Legion::Extensions::Mesh::Helpers::GaiaRouter.valid_receipt?(payload: payload)
+
+              result = @receiver.confirm_delivery(payload: payload, session: self)
+              return { success: true } if accepted?(result, :confirmed) && result[:success] == true
+
+              { success: false, reason: :unconfirmed_delivery }
+            end
 
             def accepted?(result, field)
               result.is_a?(Hash) && result[field] == true && result[:success] != false && !result[:error]
@@ -139,6 +167,9 @@ module Legion
                   return { success: false, reason: :untrusted_sender }
                 end
               end
+
+              # The signer may have waited for the key until after expiry.
+              return { success: false, reason: :invalid_receipt } if frame.key?(:expires_at) && frame[:expires_at] <= Time.now.to_i
 
               message = if target == :agent
                           Legion::Extensions::Mesh::Transport::Messages::GaiaInboundReceive.new(frame: frame, signed_frame: signed)

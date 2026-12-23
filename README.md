@@ -350,6 +350,24 @@ the active GAIA bridge without generating a task or relationship. The receiver
 functions are excluded from HTTP and MCP. The scheduler can allocate additional
 workers to other Mesh subscriptions without duplicating a GAIA receiver.
 
+### Optional Teams delivery receipts
+
+Both GAIA bridges opt in with `delivery_receipts: true` when attaching.
+For eligible personal Teams replies, the router supplies a deadline and the
+worker requests a receipt by returning a matching binding digest. They use
+the optional `teams_delivery_v1` metadata entry on ordinary frames. Other
+conversations and older callers can omit it.
+
+After the channel returns a message ID, the router can publish one typed
+receipt on the existing `agent.<worker_id>` route. Its body carries only
+`kind`, `id`, `worker_id`, `in_reply_to`, `binding`, `response_id` and
+`expires_at`. Mesh routes it to `confirm_delivery` on the active worker.
+The worker must match the durable pending reply and confirm the receipt
+explicitly. A receipt never enters the conversation as input. Publication
+alone grants no credit. An ambiguous channel send is terminal. A failed
+receipt publication can retry against a confirmed send without sending
+the reply again.
+
 ### Broker configuration
 
 Upgrade router and worker together. The existing exchange names, keys and
@@ -369,8 +387,9 @@ Set these values under `extensions.mesh.gaia_router` on each participating host.
 Keep private keys out of Mesh settings. The native key loader resolves a signing
 ID below `crypt.ed25519.vault_key_prefix`. A missing or mismatched key prevents
 publication. The signature covers the frame's exact bytes, sender role, worker,
-tenant-scoped exchange and route. Both directions require the original route
-token. GAIA checks the authenticated identity, routing time and reply destination.
+tenant-scoped exchange and route. Ordinary input and output frames carry
+the original route token. Receipts carry a binding digest instead. GAIA checks
+the authenticated identity, routing time and reply destination.
 
 Run one active router per tenant and reply address. Allow the router's receiving
 connection to declare and delete the exclusive, temporary `gaia.outbound.owner`

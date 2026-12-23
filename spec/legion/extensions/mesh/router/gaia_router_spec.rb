@@ -20,6 +20,10 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::GaiaRouter do
     { id: 'response-1', channel_id: :cli, content: 'private response', in_reply_to: 'message-1',
       metadata: { identity: 'user-1' }, worker_id: 'worker-a', route_token: 'a' * 64 }
   end
+  let(:receipt) do
+    { kind: 'teams_delivery_v1', id: output[:id], worker_id: 'worker-a', in_reply_to: input[:id],
+      response_id: 'activity-1', binding: 'f' * 64, expires_at: Time.now.to_i + 60 }
+  end
   let(:router) { described_class.attach(role: :router, receiver: receiver, allowed_worker_ids: ['worker-a']) }
   let(:agent) { described_class.attach(role: :agent, receiver: receiver, worker_id: 'worker-a') }
 
@@ -109,6 +113,127 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::GaiaRouter do
       [nil, { session: :agent }, agent, router].each do |delivery|
         expect(runner.receive(payload: input, delivery: delivery, task_id: 1, function: 'stop')).to include(success: false, reason: :unauthorized)
       end
+    end
+  end
+
+  it 'requires opt-in for receipt delivery, even for an otherwise valid worker and body' do
+    expect(receiver).not_to receive(:ingest_from_payload)
+    expect(receiver).not_to receive(:confirm_delivery)
+    expect(router.publish_receipt(receipt: receipt, worker_id: 'worker-a', delivery_receipts: true)).to include(reason: :not_allowed)
+    expect(router.publish_input(frame: receipt, worker_id: 'worker-a')).to include(reason: :invalid_frame)
+    expect(agent.publish_output(frame: receipt)).to include(reason: :invalid_frame)
+    delivery = Object.new
+    actor = double('active listener', cancel: true)
+    expect(described_class.claim(role: :agent, actor: actor, delivery: delivery)).to equal(agent)
+    expect(agent.accept(payload: receipt, delivery: delivery, delivery_receipts: true)).to include(success: false)
+  ensure
+    described_class.release(role: :agent, actor: actor)
+  end
+
+  context 'with Teams delivery receipts enabled on both bridges' do
+    let(:agent) { described_class.attach(role: :agent, receiver: receiver, worker_id: 'worker-a', delivery_receipts: true) }
+    let(:router) { described_class.attach(role: :router, receiver: receiver, allowed_worker_ids: ['worker-a'], delivery_receipts: true) }
+    let(:delivery) { Object.new }
+    let(:listener) { double('active listener', ready?: true, cancel: true) }
+
+    before do
+      expect(agent.active?).to be(true)
+      expect(router.active?).to be(true)
+      expect(described_class.claim(role: :agent, actor: listener, delivery: delivery)).to equal(agent)
+      expect(described_class.claim(role: :router, actor: listener, delivery: delivery)).to equal(router)
+      expect(receiver).not_to receive(:ingest_from_payload)
+      expect(receiver).not_to receive(:route_outbound)
+    end
+
+    after do
+      described_class.release(role: :agent, actor: listener)
+      described_class.release(role: :router, actor: listener)
+    end
+
+    it 'admits only exact, unexpired, typed receipts without input, authority or routing fields' do
+      expect(described_class.valid_receipt?(payload: receipt)).to be(true)
+      expect(described_class.valid_receipt?(payload: receipt.merge(response_id: 'a' * 256))).to be(true)
+      expect(described_class.valid_frame?(role: :agent, payload: receipt)).to be(false)
+      expect(described_class.valid_frame?(role: :router, payload: receipt)).to be(false)
+      changes = [{ kind: 'other' }, { kind: :teams_delivery_v1 }, { binding: 'a' * 63 }, { binding: 'A' * 64 }, { binding: 1 },
+                 { expires_at: Time.now.to_i }, { expires_at: receipt[:expires_at].to_s }, { expires_at: receipt[:expires_at].to_f },
+                 { worker_id: 'a..b' }, { worker_id: '*' }, { id: 'a' * 513 }, { in_reply_to: :id }, { id: '' },
+                 { response_id: 1 }, { response_id: 'a' * 257 }, { response_id: ' test' }, { response_id: "a\nb" },
+                 { response_id: 'test ' }, { response_id: "\xff".b.force_encoding('UTF-8') },
+                 { route_token: 'a' * 64 }, { metadata: {} }, { principal_id: 'p' }, { identity: 'p' }, { content: 'message' },
+                 { channel_id: 'teams' }, { function: 'other' }, { 'id' => receipt[:id] }]
+      invalid = [nil, [], {}, receipt.transform_keys(&:to_s), *receipt.keys.map { |key| receipt.except(key) }]
+      invalid.concat(changes.map { |fields| receipt.merge(fields) }).each do |body|
+        expect(described_class.valid_receipt?(payload: body)).to be(false)
+        expect(router.publish_receipt(receipt: body, worker_id: 'worker-a')).to include(success: false, reason: :invalid_receipt)
+        expect(agent.accept(payload: body, delivery: delivery)).to include(success: false)
+      end
+    end
+
+    it 'enforces sender role, target, listener ownership and session lifetime' do
+      expect(receiver).not_to receive(:confirm_delivery)
+      expect(agent.publish_receipt(receipt: receipt, worker_id: 'worker-a')).to include(reason: :not_allowed)
+      expect(router.publish_receipt(receipt: receipt, worker_id: 'worker-b')).to include(reason: :not_allowed)
+      expect(router.publish_receipt(receipt: receipt.merge(worker_id: 'worker-b'), worker_id: 'worker-a')).to include(reason: :invalid_receipt)
+      expect(agent.accept(payload: receipt.merge(worker_id: 'worker-b'), delivery: delivery)).to include(reason: :not_allowed)
+      expect(router.accept(payload: receipt, delivery: delivery)).to include(reason: :not_allowed)
+      expect(agent.accept(payload: receipt, delivery: Object.new)).to include(reason: :unauthorized)
+      expect(Legion::Extensions::Mesh::Runners::GaiaInbound.receive(payload: receipt)).to include(reason: :unauthorized)
+      agent.close!
+      router.close!
+      expect(agent.accept(payload: receipt, delivery: delivery)).to include(reason: :not_started)
+      expect(router.publish_receipt(receipt: receipt, worker_id: 'worker-a')).to include(reason: :not_started)
+    end
+
+    it 'requires explicit durable confirmation for each receipt and exact duplicate' do
+      refused = [nil, { success: true }, { confirmed: true }, { success: true, confirmed: false },
+                 { success: true, confirmed: true, error: :unavailable }]
+      accepted = { success: true, confirmed: true }
+      expect(receiver).to receive(:confirm_delivery).with(payload: receipt, session: agent)
+                                                    .and_return(*refused, accepted, accepted)
+      refused.size.times { expect(agent.accept(payload: receipt, delivery: delivery)).to include(success: false) }
+      2.times { expect(agent.accept(payload: receipt, delivery: delivery)).to eq(success: true) }
+    end
+
+    it 'uses the authenticated router to worker route and requires a confirmed publication' do
+      allow(router).to receive_messages(transport_connected?: true, transport_lite_mode?: false)
+      buffer = receipt[:response_id].dup
+      allow(Legion::Crypt::Ed25519).to receive(:load_private_key) do
+        buffer.replace('changed')
+        router_key[:private_key]
+      end
+      exchange = double('agent exchange')
+      allow(Legion::Transport::Exchanges::Agent).to receive(:cached_instance).and_return(exchange)
+      allow(Legion::Crypt).to receive(:cs).and_return(SecureRandom.random_bytes(32))
+      expect(Legion::Transport::Spool).not_to receive(:write)
+      outcomes = [{ accepted: false, status: :unroutable }, { accepted: true, status: :accepted }]
+      expect(Legion::Transport::Publisher).to receive(:publish).twice do |options|
+        expect(options).to include(exchange: exchange, publisher_confirm: true, mandatory: true)
+        expect(options[:envelope]).to include(content_encoding: 'encrypted/cs', routing_key: 'agent.worker-a', type: 'teams_delivery_v1')
+        metadata = double('properties', content_type: 'application/json', content_encoding: 'encrypted/cs', headers: options[:envelope][:headers])
+        body = described_class::BrokerFrame.open(message: options[:payload], metadata: metadata, sender: :router, tenant_id: nil)
+        expect(body).to eq(receipt)
+        expect(options[:payload]).not_to include(receipt[:response_id], receipt[:binding])
+        outcomes.shift
+      end
+      Legion::Settings.with_overlay({ crypt: { cs_encrypt_ready: true } }) do
+        results = Array.new(2) do
+          buffer.replace(receipt[:response_id])
+          router.publish_receipt(receipt: receipt.merge(response_id: buffer), worker_id: 'worker-a', spool: true, routing_key: 'other')
+        end
+        expect(results).to eq([{ success: false, reason: :publish_failed }, { success: true }])
+      end
+    end
+
+    it 'does not publish a receipt that expired while signing' do
+      allow(router).to receive_messages(transport_connected?: true, transport_lite_mode?: false)
+      allow(Legion::Crypt::Ed25519).to receive(:load_private_key) do
+        allow(Time).to receive(:now).and_return(Time.at(receipt[:expires_at]))
+        router_key[:private_key]
+      end
+      expect(Legion::Transport::Publisher).not_to receive(:publish)
+      expect(router.publish_receipt(receipt: receipt, worker_id: 'worker-a')).to include(reason: :invalid_receipt)
+      expect(agent.accept(payload: receipt, delivery: delivery)).to include(reason: :invalid_receipt)
     end
   end
 
@@ -403,6 +528,13 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::GaiaRouter do
       headers['x-retry-count'] = 1
       retried = actor.send(:process_message, encrypted[:enciphered_message], metadata, info)
       expect { actor.runner_class.receive(**retried) }.to raise_error(Legion::Extensions::Actors::UnrecoverableMessageError)
+    end
+
+    it 'does not retry an ambiguous channel send' do
+      activate
+      allow(receiver).to receive(:route_outbound).and_return(delivered: false, reason: :unconfirmed_delivery)
+      envelope = actor.send(:process_message, encrypted[:enciphered_message], metadata, info)
+      expect { actor.runner_class.receive(**envelope) }.to raise_error(Legion::Extensions::Actors::UnrecoverableMessageError)
     end
   end
 end
