@@ -42,6 +42,7 @@ module Legion
             @membership_lock.synchronize do
               # An explicit registration may replace the initial heartbeat's capabilities.
               previous = @agents[agent_id]
+              prune_departures(now: Time.now.utc, config: settings) if @departures.key?(agent_id)
               predecessor = previous || @departures.delete(agent_id)
               @peer_table.remove(agent_id)
               previous[:capabilities].each { |cap| @capabilities[cap].delete(agent_id) } if previous
@@ -150,6 +151,7 @@ module Legion
           def expire_peers(**)
             notices = []
             expired = @membership_lock.synchronize do
+              prune_departures(now: Time.now.utc, config: settings) unless @departures.empty?
               @peer_table.expire do |id, peer|
                 agent = @agents[id]
                 next unless agent && agent[:generation] == peer[:generation] && agent[:node] == peer[:node]

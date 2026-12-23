@@ -232,4 +232,44 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry, '#goal_departure' do
       expect(registry.goal_departure(**query)).to be_nil
     end
   end
+
+  it 'distinguishes a repeated generation from a new registration with the same counter' do
+    announce
+    client.unregister(agent_id: 'reviewer')
+    at_second(0.25)
+    expect(announce).to eq(0)
+    expect(registry.goal_departure(**query)).to include(generation: 7)
+    expect(announce(registered_at: Time.now.utc.iso8601(9))).to eq(1)
+    expect(registry.goal_departure(**query)).to be_nil
+    client.unregister(agent_id: 'reviewer')
+    expect(sent.map { |item| item[:generation] }).to eq([7, 7])
+    expect(sent.map { |item| item[:transition_id] }.uniq.size).to eq(2)
+  end
+
+  it 'clears retained records on an idle gossip pass without a query or another departure' do
+    announce
+    client.unregister(agent_id: 'reviewer')
+    records = registry.instance_variable_get(:@departures)
+    at_second(7)
+    client.publish_gossip
+    expect(records).to have_key('reviewer')
+    at_second(8)
+    client.publish_gossip
+    expect(records).to be_empty
+    expect(sent.size).to eq(1)
+    expect(announce(generation: 1, registered_at: Time.now.utc.iso8601(9))).to eq(1)
+    expect(registry.goal_capability(**query)).to eq(available: true, generation: 1)
+  end
+
+  it 'continues a local counter during retention but starts a new lifetime after expiry without a gossip tick' do
+    registry.register_agent('worker')
+    registry.unregister_agent('worker')
+    at_second(1)
+    registry.register_agent('worker')
+    expect(registry.agents.fetch('worker')[:generation]).to eq(2)
+    registry.unregister_agent('worker')
+    at_second(9)
+    registry.register_agent('worker')
+    expect(registry.agents.fetch('worker')[:generation]).to eq(1)
+  end
 end

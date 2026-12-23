@@ -5,6 +5,7 @@
 ## [0.4.13] - 2026-12-23
 
 ### Fixed
+- Retire old departure records on quiet gossip cycles and before local re-registration so an expired counter cannot carry into a new lifetime.
 - Keep a restarted peer's new registration distinct from delayed gossip. Reject stale generations after removal and keep a brief silence reversible.
 - Let the host drain active gossip, preference and GAIA callbacks during Lite shutdown or reload. Keep the existing cancellation path on hosts before LegionIO 1.9.61.
 - Share pending preference callbacks across the current node's hosted runners, listener and expiry job. Keep concurrent first registrations, retire callbacks when the node or listener changes and isolate standalone clients.
