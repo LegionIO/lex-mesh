@@ -5,6 +5,7 @@
 ## [0.4.13] - 2026-12-23
 
 ### Fixed
+- Keep a restarted peer's new registration distinct from delayed gossip. Reject stale generations after removal and keep a brief silence reversible.
 - Let the host drain active gossip, preference and GAIA callbacks during Lite shutdown or reload. Keep the existing cancellation path on hosts before LegionIO 1.9.61.
 - Share pending preference callbacks across the current node's hosted runners, listener and expiry job. Keep concurrent first registrations, retire callbacks when the node or listener changes and isolate standalone clients.
 - Switch listener ownership atomically so new preference requests can proceed while the previous listener clears its callbacks.
@@ -13,6 +14,7 @@
 - Report `sent: false` with `:no_live_recipient` on an empty route. Failed attempts consume no message-history slots. An offline direct task target cannot be replaced by an unrelated agent with a matching capability.
 
 ### Added
+- Emit a versioned `mesh.departure` when an agent unregisters or a previously live peer expires. Let an approved requester check one recent loss locally, with bounded retention and no warning after rejoin or when an alternative is live.
 - Report routing, delegation, discovery, preference decisions and GAIA handoff timings through Legion's native logger. Distinguish publication from receiver acceptance and report failed submissions.
 - Expose distinct `live_capabilities` for the host's agent card. Use `find_agents(list: true)` to request a live membership list explicitly.
 

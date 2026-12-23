@@ -29,20 +29,21 @@ module Legion
             @mutex.synchronize { @peers.dup }
           end
 
-          def expire(**)
+          def expire(**, &)
             ttl = @ttl.nil? ? settings[:gossip][:peer_ttl] : @ttl
             Legion::Extensions::Mesh::Helpers::Validation.validate_ttl!(value: ttl, key: :peer_ttl)
             cutoff = Time.now.utc - ttl
-            expired = []
+            expired = {}
             @mutex.synchronize do
               @peers.each do |id, entry|
                 next unless entry[:last_seen_at] < cutoff
 
-                expired << id
+                expired[id] = entry
               end
-              expired.each { |id| @peers.delete(id) }
+              expired.each_key { |id| @peers.delete(id) }
             end
-            expired
+            expired.each(&) if block_given?
+            expired.keys
           end
 
           def count

@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
 require 'monitor'
+require 'digest/sha2'
+require 'time'
+require 'legion/json/helper'
 require 'legion/logging/helper'
 require 'legion/extensions/mesh/helpers/peer_table'
 require 'legion/extensions/mesh/helpers/validation'
@@ -12,6 +15,7 @@ module Legion
         class Registry
           include Legion::Settings::Helper
           include Legion::Logging::Helper
+          include Legion::JSON::Helper
 
           INSTANCE_LOCK = Mutex.new
           private_constant :INSTANCE_LOCK
@@ -26,6 +30,7 @@ module Legion
 
           def initialize(**)
             @agents = {}
+            @departures = {}
             @peer_table = Legion::Extensions::Mesh::Helpers::PeerTable.new
             @membership_lock = Monitor.new
             @capabilities = Hash.new { |h, k| h[k] = [] }
@@ -37,6 +42,7 @@ module Legion
             @membership_lock.synchronize do
               # An explicit registration may replace the initial heartbeat's capabilities.
               previous = @agents[agent_id]
+              predecessor = previous || @departures.delete(agent_id)
               @peer_table.remove(agent_id)
               previous[:capabilities].each { |cap| @capabilities[cap].delete(agent_id) } if previous
               @agents[agent_id] = {
@@ -45,7 +51,7 @@ module Legion
                 endpoint:      endpoint,
                 source:        source,
                 node:          node.nil? ? settings[:client_name] : node,
-                generation:    previous ? previous[:generation] + 1 : 1,
+                generation:    predecessor ? predecessor[:generation] + 1 : 1,
                 registered_at: Time.now.utc,
                 last_seen:     Time.now.utc,
                 status:        :online
@@ -55,14 +61,15 @@ module Legion
           end
 
           def unregister_agent(agent_id, **)
-            @membership_lock.synchronize do
-              agent = @agents.delete(agent_id)
+            agent, notice = @membership_lock.synchronize do
+              agent = @agents[agent_id]
               return nil unless agent
 
-              @peer_table.remove(agent_id)
-              agent[:capabilities].each { |cap| @capabilities[cap].delete(agent_id) }
-              agent
+              peer = @peer_table.remove(agent_id)
+              [agent, remove_member(agent: agent, peer: peer, reason: 'unregistered')]
             end
+            yield notice if block_given? && notice && departure_current?(notice: notice)
+            agent
           end
 
           def heartbeat(agent_id, **)
@@ -79,6 +86,9 @@ module Legion
                 register_agent(agent_id, node: agent_id, capabilities: names.map { |name| name.to_s.strip.to_sym })
                 return @agents.fetch(agent_id)[:generation]
               end
+
+              # A local heartbeat may not advance a remote owner's counter.
+              return if @peer_table.get(agent_id)
 
               agent[:last_seen] = Time.now.utc
               agent[:status] = :online
@@ -112,9 +122,15 @@ module Legion
             return false unless valid_peer?(id: id, node: node, generation: generation)
 
             @membership_lock.synchronize do
-              previous = @agents[id]
-              return false if [id, node].include?(settings[:client_name])
-              return false if previous && (previous[:node] != node || previous[:generation] >= generation)
+              config = settings
+              return false if [id, node].include?(config[:client_name])
+
+              observed = Time.now.utc
+              seen_at, registration = peer_times(seen_at: seen_at, registration: peer[:registered_at], now: observed)
+              fresh = peer[:status].to_s == 'online' && fresh_heartbeat?(config: config, seen_at: seen_at, now: observed)
+              prune_departures(now: observed, config: config) if @departures.key?(id)
+              previous = @peer_table.get(id) || @departures[id]
+              return false unless newer_peer?(peer: peer, previous: previous, registration: registration, seen_at: seen_at, fresh: fresh)
 
               # Gossip replaces a registration. Only the local heartbeat can
               # refresh liveness without advertising the capability set.
@@ -123,28 +139,36 @@ module Legion
               return false unless valid_advertisement?(names: names, source: source)
 
               register_agent(id, capabilities: names, node: node, source: source.to_sym)
-              online = peer[:status].to_s == 'online' && seen_at && seen_at <= Time.now.utc
               record = @agents.fetch(id)
-              record.merge!(generation: generation, last_seen: seen_at, status: online ? :online : :offline)
-              @peer_table.upsert(id, record)
+              record.merge!(generation: generation, registered_at: registration || previous&.dig(:registered_at),
+                            last_seen: seen_at, status: fresh ? :online : :offline)
+              @peer_table.upsert(id, record.merge(observed_live: fresh, observer: config[:client_name]&.dup&.freeze))
               true
             end
           end
 
           def expire_peers(**)
-            @membership_lock.synchronize do
-              @peer_table.expire.each { |id| unregister_agent(id) }
+            notices = []
+            expired = @membership_lock.synchronize do
+              @peer_table.expire do |id, peer|
+                agent = @agents[id]
+                next unless agent && agent[:generation] == peer[:generation] && agent[:node] == peer[:node]
+
+                notice = remove_member(agent: agent, peer: peer, reason: 'expired')
+                notices << notice if notice
+              end
             end
+            notices.each { |notice| yield notice if departure_current?(notice: notice) } if block_given?
+            expired
           end
 
           # Read only explicitly allowed, current gossip. No personal data or
           # work request is sent to a peer, and availability earns no credit.
           def goal_capability(requester:, capability:, **)
             config = settings
-            allowed = config[:goal_providers]
-            Legion::Extensions::Mesh::Helpers::Validation.validate_goal_providers!(providers: allowed)
-            log.debug { "action=goal_capability capability=#{capability} rules=#{allowed.size}" }
-            if allowed.empty? || config[:enabled] == false || config[:client_name].to_s.strip.empty?
+            allowed = goal_rules(config: config, requester: requester, capability: capability)
+            log.debug { "action=goal_capability rules=#{allowed.size}" }
+            if allowed.empty?
               log.debug 'action=goal_capability available=false reason=disabled_or_unconfigured'
               return { available: false }
             end
@@ -156,13 +180,8 @@ module Legion
             @membership_lock.synchronize do
               now = Time.now.utc
               allowed.each do |rule|
-                next unless rule[:requester] == requester && rule[:capability] == capability
-                next if rule[:node] == config[:client_name] || rule[:agent_id] == config[:client_name]
-
-                peer = @agents[rule[:agent_id]]
-                next unless peer && peer[:node] == rule[:node] && peer[:capabilities].include?(capability.to_sym)
-                next unless @peer_table.get(rule[:agent_id])&.fetch(:generation) == peer[:generation]
-                next unless live?(agent: peer, now: now, timeout: silence)
+                peer = goal_peer(rule: rule, now: now, timeout: silence)
+                next unless peer
 
                 result = { available: true, generation: peer[:generation] }
                 break
@@ -171,6 +190,31 @@ module Legion
             elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
             log.debug { "action=goal_capability available=#{result[:available]} generation=#{result[:generation]} elapsed_ms=#{elapsed_ms}" }
             result
+          end
+
+          # Only this registry's observed membership can establish a loss.
+          # A wire notice, silence or an unknown provider is not evidence.
+          def goal_departure(requester:, capability:, **)
+            config = settings
+            rules = goal_rules(config: config, requester: requester, capability: capability)
+            return if rules.empty?
+
+            silence = config[:silence_timeout]
+            Legion::Extensions::Mesh::Helpers::Validation.validate_ttl!(value: silence, key: :silence_timeout)
+            @membership_lock.synchronize do
+              now = Time.now.utc
+              prune_departures(now: now, config: config)
+              return if rules.any? { |rule| goal_peer(rule: rule, now: now, timeout: silence) }
+
+              matches = rules.filter_map do |rule|
+                departure = @departures[rule[:agent_id]]
+                next unless departure && departure[:observer] == config[:client_name] && departure[:node] == rule[:node]
+                next unless departure[:offers].include?(capability.to_sym)
+
+                departure.slice(:version, :transition_id, :agent_id, :node, :generation, :reason)
+              end.uniq
+              matches.first.merge(capability: capability.dup.freeze).freeze if matches.one?
+            end
           end
 
           def route_message(from:, to: nil, capability: nil, pattern: :unicast, payload: {}, hops: 0, **)
@@ -243,6 +287,104 @@ module Legion
           end
 
           private
+
+          def goal_rules(config:, requester:, capability:)
+            allowed = config[:goal_providers]
+            Legion::Extensions::Mesh::Helpers::Validation.validate_goal_providers!(providers: allowed)
+            local = config[:client_name]
+            return [] if config[:enabled] == false || local.to_s.strip.empty?
+
+            allowed.select do |rule|
+              rule[:requester] == requester && rule[:capability] == capability && ![rule[:node], rule[:agent_id]].include?(local)
+            end
+          end
+
+          def goal_peer(rule:, now:, timeout:)
+            peer = @agents[rule[:agent_id]]
+            return unless peer && peer[:node] == rule[:node] && peer[:capabilities].include?(rule[:capability].to_sym)
+            return unless @peer_table.get(rule[:agent_id])&.fetch(:generation) == peer[:generation]
+
+            peer if live?(agent: peer, now: now, timeout: timeout)
+          end
+
+          def fresh_heartbeat?(config:, seen_at:, now:)
+            return false unless seen_at
+
+            timeout = config[:silence_timeout]
+            ttl = config[:gossip][:peer_ttl]
+            Legion::Extensions::Mesh::Helpers::Validation.validate_ttl!(value: timeout, key: :silence_timeout)
+            Legion::Extensions::Mesh::Helpers::Validation.validate_ttl!(value: ttl, key: :peer_ttl)
+            (now - seen_at).between?(0, [timeout, ttl].min)
+          end
+
+          # Older relays sometimes set registered_at to their own receipt time.
+          # That timestamp cannot establish a newer lifetime for the owner.
+          def peer_times(seen_at:, registration:, now:)
+            return unless seen_at.is_a?(Time) && seen_at <= now
+
+            registration = nil unless registration.is_a?(Time) && registration <= seen_at
+            [seen_at, registration]
+          end
+
+          def newer_peer?(peer:, previous:, registration:, seen_at:, fresh:)
+            id, node, generation = peer.values_at(:agent_id, :node, :generation)
+            current = @agents[id]
+            return false if current && current[:node] != node
+            return !current || generation > current[:generation] unless previous
+            return false if !current && !fresh
+            return false if earlier_lifetime?(previous: previous, registration: registration, seen_at: seen_at)
+
+            # A restarted owner may reset its counter. Only an observed newer
+            # registration can supersede the old lifetime, even through a relay.
+            latest = previous[:last_seen] || previous[:registered_at]
+            return true if fresh && registration && latest && registration > latest
+
+            node == previous[:node] && generation > previous[:generation]
+          end
+
+          def earlier_lifetime?(previous:, registration:, seen_at:)
+            origin = previous[:registered_at]
+            origin && [registration, seen_at].compact.any? { |time| time < origin }
+          end
+
+          def remove_member(agent:, peer:, reason:)
+            id = agent[:agent_id]
+            @agents.delete(id)
+            agent[:capabilities].each { |cap| @capabilities[cap].delete(id) }
+            observed = peer && peer[:observed_live] && peer[:generation] == agent[:generation]
+            return if reason == 'expired' && !observed
+
+            now = Time.now.utc
+            config = settings
+            generation = agent[:generation]
+            origin = agent[:registered_at] || agent[:last_seen]
+            identity = json_dump([1, agent[:node], id, origin&.getutc&.iso8601(9), generation])
+            notice = { version: 1, transition_id: Digest::SHA256.hexdigest(identity).freeze, agent_id: id.dup.freeze,
+                       node: agent[:node]&.dup&.freeze, generation: generation, reason: reason }.freeze
+            @departures[id] = notice.merge(registered_at: agent[:registered_at], last_seen: agent[:last_seen],
+                                           removed_at: now, lifetime: config[:gossip][:peer_ttl], observer: peer&.dig(:observer),
+                                           offers: observed ? agent[:capabilities].dup.freeze : [])
+            prune_departures(now: now, config: config)
+            notice.merge(departed_at: now.iso8601(9), capabilities: agent[:capabilities].dup)
+          end
+
+          def prune_departures(now:, config:)
+            limit, ttl = config.fetch(:gossip).values_at(:max_peers_per_message, :peer_ttl)
+            Legion::Extensions::Mesh::Helpers::Validation.validate_count!(value: limit, key: :max_peers_per_message)
+            Legion::Extensions::Mesh::Helpers::Validation.validate_ttl!(value: ttl, key: :peer_ttl)
+            @departures.delete_if do |_, entry|
+              age = now - entry[:removed_at]
+              age.negative? || age >= [entry[:lifetime], ttl].min
+            end
+            @departures.shift while @departures.size > limit
+          end
+
+          def departure_current?(notice:)
+            id = notice[:agent_id]
+            @membership_lock.synchronize do
+              !@agents.key?(id) && (!@departures.key?(id) || @departures[id][:transition_id] == notice[:transition_id])
+            end
+          end
 
           def unicast_ids(to:, capability:)
             return [] if to.nil?

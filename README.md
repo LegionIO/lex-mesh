@@ -101,6 +101,14 @@ This local read sends no data, requests no work and grants no authority.
 An advertisement cannot prove that a check succeeded or that a person
 prefers the method.
 
+Use `Registry.instance.goal_departure(requester:, capability:)` to check a
+recent loss against the same rule. This read returns `nil` unless the local
+client observed exactly one matching provider leave and has no live approved
+alternative. A matching result is a frozen hash containing `version`,
+`transition_id`, `agent_id`, `node`, `generation`, `reason` and the requested
+`capability`. Recheck it before acting. Rejoining withdraws the warning.
+The result can prompt an alternative check and grants no credit.
+
 ### Sending Messages
 
 Pass `hops:` when forwarding a message. Mesh rejects messages at or above
@@ -171,9 +179,18 @@ Legion::Extensions::Mesh::Runners::Mesh.unregister(agent_id: "agent-42")
 # => { unregistered: true }
 ```
 
-When an agent unregisters with transport connected, Mesh publishes `mesh.departure`
-on `amq.fanout`. Downstream consumers such as `lex-apollo` can use this to
-detect when a sole capability expert leaves.
+Mesh marks a silent peer offline. It publishes `mesh.departure` on
+`amq.fanout` when an agent unregisters or a previously live peer expires
+under `gossip.peer_ttl`. Each observer attempts publication once per removed
+generation when connected. Version 1 retains `agent_id`, `capabilities` and
+`departed_at` and adds `version`, `node`, `generation`, `transition_id` and
+`reason` (`unregistered` or `expired`). Observers can correlate the same
+registration and generation by transition ID.
+
+The registry retains up to `gossip.max_peers_per_message` recent removals
+in memory for at most `gossip.peer_ttl` seconds. A new heartbeat generation
+or a newer registration after a daemon restart replaces this record. An
+incoming departure notice cannot establish local evidence for planning.
 
 ### Preference Exchange
 

@@ -31,11 +31,10 @@ module Legion
           def unregister(agent_id:, **)
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
             log.debug { "action=unregister agent=#{agent_id}" }
-            result = mesh_registry.unregister_agent(agent_id)
+            result = mesh_registry.unregister_agent(agent_id) { |notice| publish_mesh_departure(notice: notice) }
             if result
               elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
               log.info "[mesh] unregistered: agent=#{agent_id} elapsed_ms=#{elapsed_ms}"
-              publish_mesh_departure(agent_id: agent_id, capabilities: result[:capabilities] || [])
               { unregistered: true }
             else
               log.debug "[mesh] unregister failed: agent=#{agent_id} not found"
@@ -108,12 +107,12 @@ module Legion
           def publish_gossip(**)
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
             registry = mesh_registry
-            registry.expire_peers
+            registry.expire_peers { |notice| publish_mesh_departure(notice: notice) }
             limit = settings[:gossip][:max_peers_per_message]
             log.debug { "action=publish_gossip max_peers=#{limit}" }
             peers = registry.all_agents.first(limit).map do |agent|
               agent.slice(:agent_id, :capabilities, :node, :source, :status, :generation,
-                          :last_seen, :registered_at).transform_values { |v| v.is_a?(Time) ? v.to_s : v }
+                          :last_seen, :registered_at).transform_values { |v| v.is_a?(Time) ? v.iso8601(9) : v }
             end
 
             @gossip_round = (@gossip_round || 0) + 1
@@ -151,6 +150,7 @@ module Legion
                 conflict_agents << peer[:agent_id] if sender && sender != local_node
                 next
               end
+              peer[:registered_at] = parse_last_seen(peer[:registered_at])
               merged += 1 if registry.merge_peer(peer: peer, seen_at: parse_last_seen(peer[:last_seen]))
             end
 
@@ -186,7 +186,7 @@ module Legion
           def local_gossip_echo?(peer:, current:, local_node:, **)
             same_owner = current && current[:node] == local_node && peer[:node] == local_node
             generation = peer[:generation]
-            # Generation counters restart at one. Gossip timestamps have second precision.
+            # Older gossip senders use second precision.
             same_owner && generation.is_a?(Integer) && generation.positive? &&
               (generation <= current[:generation] || earlier_registration?(peer: peer, current: current))
           end
@@ -196,16 +196,16 @@ module Legion
             seen_at && seen_at.to_i < current[:registered_at].to_i
           end
 
-          def publish_mesh_departure(agent_id:, capabilities:)
+          def publish_mesh_departure(notice:, **)
             return unless transport_connected?
 
             result = Legion::Extensions::Mesh::Transport::Messages::MeshDeparture.new(
-              agent_id: agent_id, capabilities: capabilities
+              **notice, return_result: true, publisher_confirm: true, spool: false
             ).publish
             if result.is_a?(Hash) && result[:accepted] == false
-              log.warn "action=publish_mesh_departure agent=#{agent_id} status=#{result[:status]} accepted=false"
+              log.warn "action=publish_mesh_departure transition=#{notice[:transition_id]} status=#{result[:status]} accepted=false"
             else
-              log.debug "[mesh] departure signal published: agent=#{agent_id}"
+              log.debug { "action=publish_mesh_departure transition=#{notice[:transition_id]} reason=#{notice[:reason]}" }
             end
           rescue IOError, SystemCallError, Timeout::Error, Legion::Transport::EncryptionNotReady, Legion::Transport::PayloadTooLarge => e
             handle_exception(e, level: :warn, operation: :publish_mesh_departure)

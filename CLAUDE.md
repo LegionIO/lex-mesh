@@ -38,7 +38,7 @@ lib/legion/extensions/mesh/
     messages/
       preference_query.rb    # Publishes to agent exchange with agent.<target>.preferences routing key
       preference_response.rb # Response routed back via agent.<requester>.preferences
-      mesh_departure.rb      # Publishes to node exchange with mesh.departure routing key on agent leave
+      mesh_departure.rb      # Publishes mesh.departure on amq.fanout
       gossip.rb              # Publishes mesh gossip snapshot to the mesh exchange
       mesh_conflict.rb       # Publishes conflict resolution events to the mesh exchange
     queues/
@@ -136,12 +136,9 @@ Agent-to-agent preference query via AMQP RPC over the `agent` exchange (from `le
 
 ## Mesh Departure Signal (v0.2.2)
 
-When an agent successfully unregisters, a `MeshDeparture` message is published to the `node` exchange with routing key `mesh.departure`. The message includes:
-- `agent_id` — the departing agent
-- `capabilities` — what the agent was providing
-- `departed_at` — timestamp
+Explicit unregistration and expiry of a previously live remote peer produce one versioned `MeshDeparture` on `amq.fanout` with routing key `mesh.departure` when connected. The notice retains the legacy fields and identifies the node, generation, transition and reason. Silence alone marks a peer offline.
 
-This enables downstream consumers (e.g., Apollo's `GaiaIntegration.handle_mesh_departure`) to detect knowledge vulnerability when sole experts leave. The publish is fire-and-forget with rescue — unregister succeeds even if transport fails.
+`Registry#goal_departure` checks the local observation against the current `goal_providers` rules. It returns no warning after rejoin, for an ambiguous loss, or when a live approved alternative exists. Keep transport publication outside membership updates and never treat an incoming notice as authority.
 
 ## Task Request RPC (v0.3.0)
 
@@ -163,8 +160,8 @@ RPC-style task delegation over the mesh, combining capability discovery, delegat
 
 ## Integration Points
 
-- **legion-transport**: `agent` exchange for preference RPC; `node` exchange for mesh departure signals
-- **lex-apollo**: `GaiaIntegration.handle_mesh_departure` consumes `mesh.departure` events for knowledge vulnerability detection
+- **legion-transport** uses `agent` for preference RPC and `amq.fanout` for Mesh departure signals.
+- **lex-apollo** can consult the local departure check for an affected plan.
 - **lex-trust**: `TRUST_CONSIDER_THRESHOLD` referenced in topology; callers should filter by trust before routing sensitive messages
 - **lex-swarm**: swarm agents register with mesh on formation; use multicast for swarm-wide coordination
 - **lex-tick**: `mesh_interface` phase (one of 11) handles inbound mesh messages
