@@ -55,7 +55,15 @@ begin
   rejected = Legion::Extensions::Mesh::Runners::Preferences.query_preferences(target_agent_id: 'unroutable')
   raise 'unroutable query left pending' unless rejected[:source] == :local_default && rejected[:error] == :query_failed
 ensure
-  listener&.cancel
-  gossip&.cancel
-  Legion::Transport::Connection.shutdown
+  begin
+    receivers = [listener, gossip].compact
+    receivers.each(&:cancel)
+    if Legion::Extensions::Actors::Subscription.method_defined?(:wait_for_callbacks)
+      receivers.each do |actor|
+        raise 'Mesh callbacks did not drain' unless actor.wait_for_callbacks(deadline: Process.clock_gettime(Process::CLOCK_MONOTONIC))
+      end
+    end
+  ensure
+    Legion::Transport::Connection.shutdown
+  end
 end

@@ -38,6 +38,9 @@ module Legion
           end
 
           def cancel(**)
+            # LegionIO 1.9.61 introduced callback-aware cancellation. Retire the
+            # legacy Lite branch when that is the minimum supported host.
+            return super() if Legion::Extensions::Actors::Subscription.method_defined?(:wait_for_callbacks)
             return true unless @queue
             return super() unless transport_lite_mode?
 

@@ -109,7 +109,9 @@ module Legion
 
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
             @active = false
-            if @activated && !transport_lite_mode?
+            # LegionIO 1.9.61 introduced callback-aware cancellation. Retire the
+            # legacy Lite branch when that is the minimum supported host.
+            if Legion::Extensions::Actors::Subscription.method_defined?(:wait_for_callbacks) || (@activated && !transport_lite_mode?)
               super()
             else
               @consumer&.cancel if transport_lite_mode?

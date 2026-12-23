@@ -143,6 +143,9 @@ module MeshDeliveryCases
         channel = actor.instance_variable_get(:@queue).channel
         actor.cancel
         actor.cancel
+        if Legion::Extensions::Actors::Subscription.method_defined?(:wait_for_callbacks) && !actor.wait_for_callbacks(deadline: ::Process.clock_gettime(::Process::CLOCK_MONOTONIC))
+          raise 'GAIA callbacks did not drain'
+        end
         raise 'consumer leaked' unless consumer.cancelled?
         raise 'channel leaked' if channel.open?
       end
