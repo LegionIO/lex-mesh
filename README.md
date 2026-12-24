@@ -412,7 +412,9 @@ single-use authorization from the current local sender. Lite requires no signing
 keys or Vault access. The framework owns acknowledgement and cancellation.
 On LegionIO 1.9.61 and later, shutdown stops new callbacks and lets active
 deliveries finish before the host closes each listener's channel. This also
-applies to gossip and preference listeners. Older hosts retain direct Lite
+applies to gossip and preference listeners. Every pooled GAIA worker closes
+callback admission during shutdown, even if another worker claimed the role
+or the opposite bridge was never attached. Older hosts retain direct Lite
 consumer cancellation.
 Revoking a session prevents stale callbacks from reaching its replacement.
 

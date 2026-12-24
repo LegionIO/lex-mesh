@@ -105,13 +105,15 @@ module Legion
           end
 
           def cancel(**)
+            # LegionIO 1.9.61+ waits for every pooled actor, including workers
+            # that never claimed a session. Close their callback admission too.
+            callback_aware = Legion::Extensions::Actors::Subscription.method_defined?(:wait_for_callbacks)
+            return super() if callback_aware && !@session
             return true unless @session
 
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
             @active = false
-            # LegionIO 1.9.61 introduced callback-aware cancellation. Retire the
-            # legacy Lite branch when that is the minimum supported host.
-            if Legion::Extensions::Actors::Subscription.method_defined?(:wait_for_callbacks) || (@activated && !transport_lite_mode?)
+            if callback_aware || (@activated && !transport_lite_mode?)
               super()
             else
               @consumer&.cancel if transport_lite_mode?
