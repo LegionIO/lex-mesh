@@ -42,6 +42,85 @@ RSpec.describe Legion::Extensions::Mesh::Actor::PreferenceListener do
     end
   end
 
+  describe 'hosted callback lifetime' do
+    let(:runner) { Legion::Extensions::Mesh::Runners::Preferences }
+    let(:received) { [] }
+
+    before do
+      allow(Legion::Transport::Exchanges::Agent).to receive(:new).and_return(double('agent exchange'))
+      allow(runner).to receive(:transport_connected?).and_return(true)
+      allow(runner).to receive(:publish_preference_query).and_return(accepted: true, status: :accepted)
+    end
+
+    def listener(**)
+      instance = Legion::Settings.with_overlay({ transport: { connected: false } }) { described_class.new }
+      channel = double('local receiver', open?: true)
+      expect(channel).to receive(:close).once
+      queue = double('local queue', channel: channel, tenant_id: nil, bind_routing_key: 'agent.test-agent.preferences', bind: true)
+      allow(instance).to receive_messages(enabled?: true, transport_lite_mode?: true)
+      instance.instance_variable_set(:@queue, queue)
+      instance.instance_variable_set(:@dedicated_channel, channel)
+      instance.prepare
+      instance
+    end
+
+    def issue(label:, **)
+      request = runner.query_preferences(target_agent_id: 'peer', callback: ->(_) { received << label })
+      { correlation_id: request.fetch(:correlation_id), responding_agent_id: 'peer', profile: { tone: :formal } }
+    end
+
+    it 'preserves startup registrations and ignores late cancellation' do
+      startup = issue(label: :startup)
+      first = listener
+      expect(runner.handle_preference_response(**startup)).to eq(resolved: true)
+      old = issue(label: :old)
+      replacement = listener
+      current = issue(label: :current)
+      first.cancel
+      expect(runner.handle_preference_response(**old)).to eq(resolved: true)
+      expect(runner.handle_preference_response(**current)).to eq(resolved: true)
+      retired = issue(label: :retired)
+      replacement.cancel
+      expect(runner.handle_preference_response(**retired)).to eq(resolved: false)
+      expect(received).to eq(%i[startup old current])
+    end
+
+    it 'keeps pending callbacks while three pooled workers attach to one client' do
+      listeners = []
+      Legion::Settings.with_overlay({ extensions: { mesh: { workers: 3 } } }) do
+        listeners << listener
+        pending = issue(label: :pooled)
+        listeners << listener
+        listeners << listener
+
+        expect(runner.handle_preference_response(**pending)).to eq(resolved: true)
+        expect(received).to eq([:pooled])
+      ensure
+        listeners.reverse_each(&:cancel)
+      end
+    end
+
+    it 'does not restore old registrations after the node changes and returns' do
+      old = issue(label: :old)
+      Legion::Settings.with_overlay({ extensions: { mesh: { client_name: 'other-node' } } }) do
+        expect(runner.handle_preference_response(**old)).to eq(resolved: false)
+      end
+      expect(runner.handle_preference_response(**old)).to eq(resolved: false)
+      expect(received).to be_empty
+    end
+
+    it 'does not report a pending callback when its listener retired during publication' do
+      active = listener
+      allow(runner).to receive(:publish_preference_query) do
+        active.cancel
+        { accepted: true, status: :accepted }
+      end
+      result = runner.query_preferences(target_agent_id: 'peer', callback: ->(_) { received << :late })
+      expect(result).to include(source: :local_default, error: :query_failed)
+      expect(received).to be_empty
+    end
+  end
+
   it 'binds the real peer queue to the exact preference key before starting the consumer' do
     dead_letters = double('DLX channel', exchange_declare_without_recording_topology: true, queue_declare_without_recording_topology: true,
                                           queue_bind: true, open?: true, close: true)

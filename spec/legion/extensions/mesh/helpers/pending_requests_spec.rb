@@ -6,6 +6,30 @@ require 'legion/extensions/mesh/helpers/pending_requests'
 RSpec.describe Legion::Extensions::Mesh::Helpers::PendingRequests do
   subject(:tracker) { described_class.new(default_ttl: 5) }
 
+  describe '.hosted' do
+    it 'reattaches same-client listeners without retiring pending requests' do
+      first = Object.new.freeze
+      replacement = Object.new.freeze
+      original = described_class.hosted(client_name: 'handoff', listener: first)
+      original.register(correlation_id: 'old', callback: nil, ttl: 5)
+
+      owner = described_class.hosted(client_name: 'handoff', listener: replacement)
+      current = described_class.hosted(client_name: 'handoff')
+      current.register(correlation_id: 'new', callback: nil, ttl: 5)
+
+      expect(owner).to equal(original)
+      expect(current).to equal(original)
+      expect(original).to be_active
+      expect(original.resolve(correlation_id: 'old', result: {})).to be(true)
+
+      described_class.detach!(listener: replacement)
+      expect(original).not_to be_active
+      expect(original.resolve(correlation_id: 'new', result: {})).to be(false)
+    ensure
+      described_class.detach!(listener: replacement)
+    end
+  end
+
   describe '#register' do
     it 'stores a pending request' do
       tracker.register(correlation_id: 'abc', callback: ->(_r) {})

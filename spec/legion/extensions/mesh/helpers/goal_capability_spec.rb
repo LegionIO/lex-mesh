@@ -15,11 +15,12 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry, '#goal_capability' d
   let(:rules) { [rule] }
 
   around do |example|
-    Legion::Settings.with_overlay(extensions: { mesh: { client_name: 'local', goal_providers: rules } }) do
-      example.run
-    ensure
-      described_class.instance.unregister_agent('provider')
-    end
+    # Unregister now deliberately keeps a bounded record of that generation.
+    previous = described_class.instance_variable_get(:@instance)
+    described_class.instance_variable_set(:@instance, nil)
+    Legion::Settings.with_overlay(extensions: { mesh: { client_name: 'local', goal_providers: rules } }) { example.run }
+  ensure
+    described_class.instance_variable_set(:@instance, previous)
   end
 
   def announce(**changes)

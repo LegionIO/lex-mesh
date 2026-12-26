@@ -19,16 +19,24 @@ module Legion
           extend self
 
           def query_preferences(target_agent_id:, domains: nil, callback: nil, ttl: nil, **)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+            log.debug { "action=query_preferences target=#{target_agent_id} domains=#{domains.is_a?(Array) ? domains.size : 0} ttl=#{ttl}" }
             default_profile = Legion::Extensions::Mesh::Helpers::PreferenceProfile.default_profile
 
             client_name = settings[:client_name]
             unless transport_connected? && client_name.is_a?(String) && !client_name.strip.empty?
+              log.debug 'action=query_preferences source=local_default reason=no_transport_or_client'
               return { success: true, source: :local_default, profile: default_profile }
             end
 
             correlation_id = SecureRandom.uuid
             cb = callback || default_preference_callback(target_agent_id: target_agent_id)
-            pending_requests.register(correlation_id: correlation_id, callback: cb, ttl: ttl, responder_id: target_agent_id)
+            pending = pending_requests(client_name: client_name)
+            registered = pending.register(correlation_id: correlation_id, callback: cb, ttl: ttl, responder_id: target_agent_id)
+            unless registered
+              log.warn 'action=query_preferences source=local_default reason=registration_failed'
+              return { success: true, source: :local_default, profile: default_profile, error: :query_failed }
+            end
 
             publication = publish_preference_query(
               client_name:     client_name,
@@ -37,9 +45,14 @@ module Legion
               domains:         domains
             )
 
-            accepted = publication.is_a?(Hash) && publication[:accepted] == true && publication[:status] == :accepted
-            return { success: true, source: :local_default, profile: default_profile, error: :query_failed } unless accepted
+            accepted = publication.is_a?(Hash) && publication[:accepted] == true && publication[:status] == :accepted && pending.active?
+            unless accepted
+              log.warn 'action=query_preferences source=local_default reason=publication_not_accepted'
+              return { success: true, source: :local_default, profile: default_profile, error: :query_failed }
+            end
 
+            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+            log.info "action=query_preferences source=pending correlation_id=#{correlation_id} elapsed_ms=#{elapsed_ms}"
             { success: true, source: :pending, correlation_id: correlation_id, profile: default_profile }
           rescue IOError, SystemCallError, RuntimeError, Legion::Transport::EncryptionNotReady, Legion::Transport::PayloadTooLarge => e
             raise if e.is_a?(FrozenError)
@@ -48,19 +61,26 @@ module Legion
             handle_exception(error, level: :warn, operation: :query_preferences)
             { success: true, source: :local_default, profile: default_profile, error: :query_failed }
           ensure
-            pending_requests.cancel!(correlation_id: correlation_id) if correlation_id && !accepted
+            pending.cancel!(correlation_id: correlation_id) if pending && !accepted
           end
 
           def handle_preference_query(requesting_agent_id: nil, **)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+            log.debug { "action=handle_preference_query requester=#{requesting_agent_id}" }
             client_name = settings[:client_name]
             if trust_available? && requesting_agent_id
               trust_result = check_requester_trust(requesting_agent_id)
-              return { success: false, reason: :insufficient_trust, responding_agent_id: client_name } if trust_result == :denied
+              if trust_result == :denied
+                log.debug 'action=handle_preference_query status=denied reason=insufficient_trust'
+                return { success: false, reason: :insufficient_trust, responding_agent_id: client_name }
+              end
             end
 
             # Trust between agents is not consent to publish a human's preferences.
             profile = Legion::Extensions::Mesh::Helpers::PreferenceProfile.default_profile
 
+            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+            log.info "action=handle_preference_query source=defaults elapsed_ms=#{elapsed_ms}"
             { success: true, profile: profile, responding_agent_id: client_name }
           rescue IOError, SystemCallError, RuntimeError => e
             raise if e.is_a?(FrozenError)
@@ -71,7 +91,12 @@ module Legion
           end
 
           def handle_preference_response(correlation_id:, profile:, responding_agent_id: nil, **)
-            return { resolved: false } unless Legion::Extensions::Mesh::Helpers::PreferenceProfile.peer_profile?(profile: profile)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+            log.debug { "action=handle_preference_response responder=#{responding_agent_id} correlation_id=#{correlation_id}" }
+            unless Legion::Extensions::Mesh::Helpers::PreferenceProfile.peer_profile?(profile: profile)
+              log.warn 'action=handle_preference_response status=rejected reason=invalid_profile'
+              return { resolved: false }
+            end
 
             public_profile = Legion::Extensions::Mesh::Helpers::PreferenceProfile.public_fields(profile: profile)
             resolved = pending_requests.resolve(correlation_id: correlation_id, result: public_profile, responder_id: responding_agent_id) do
@@ -84,15 +109,22 @@ module Legion
               )
             end
 
+            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+            log.info "action=handle_preference_response resolved=#{resolved} elapsed_ms=#{elapsed_ms}"
             { resolved: resolved }
           end
 
           def expire_pending_requests(**)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
             expired = pending_requests.expire
+            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+            log.debug { "action=expire_pending_requests expired=#{expired.size} elapsed_ms=#{elapsed_ms}" }
+            log.info "action=expire_pending_requests expired=#{expired.size} elapsed_ms=#{elapsed_ms}" unless expired.empty?
             { expired: expired.size, correlation_ids: expired }
           end
 
           def dispatch_preference_message(type: nil, **msg)
+            log.debug { "action=dispatch_preference_message type=#{type}" }
             case type
             when 'preference_query'
               profile = handle_preference_query(**msg)
@@ -105,27 +137,37 @@ module Legion
                 responding_agent_id: msg[:responding_agent_id]
               )
             else
+              log.warn "action=dispatch_preference_message status=rejected reason=unknown_type type=#{type}"
               { success: false, error: "unknown preference message type: #{type}" }
             end
           end
 
           private
 
-          def pending_requests
-            @pending_requests ||= Legion::Extensions::Mesh::Helpers::PendingRequests.new
+          def pending_requests(client_name: settings[:client_name], **)
+            Legion::Extensions::Mesh::Helpers::PendingRequests.hosted(client_name: client_name)
           end
 
           def publish_preference_response(msg, profile)
             client_name = profile[:responding_agent_id]
-            return unless transport_connected? && client_name.is_a?(String) && !client_name.strip.empty?
+            unless transport_connected? && client_name.is_a?(String) && !client_name.strip.empty?
+              log.debug 'action=publish_preference_response status=skipped reason=no_transport_or_client'
+              return
+            end
 
-            Legion::Extensions::Mesh::Transport::Messages::PreferenceResponse.new(
+            result = Legion::Extensions::Mesh::Transport::Messages::PreferenceResponse.new(
               target_agent_id:     msg[:requesting_agent_id],
               responding_agent_id: client_name,
               profile:             profile[:profile],
               correlation_id:      msg[:correlation_id],
               spool:               false
             ).publish
+            if result.is_a?(Hash) && result[:accepted] == false
+              log.warn "action=publish_preference_response accepted=false status=#{result[:status]}"
+            else
+              log.debug 'action=publish_preference_response status=submitted'
+            end
+            result
           rescue IOError, SystemCallError, RuntimeError, Legion::Transport::EncryptionNotReady, Legion::Transport::PayloadTooLarge => e
             raise if e.is_a?(FrozenError)
 

@@ -12,7 +12,7 @@ Agent-to-agent mesh communication for brain-modeled agentic AI. Provides agent r
 |---------|-------------|
 | `unicast` | Direct message to a specific agent |
 | `multicast` | Message to all agents with a given capability |
-| `broadcast` | Message to all registered agents |
+| `broadcast` | Message to all currently live agents |
 
 ## Supported Protocols
 
@@ -101,11 +101,32 @@ This local read sends no data, requests no work and grants no authority.
 An advertisement cannot prove that a check succeeded or that a person
 prefers the method.
 
+Use `Legion::Extensions::Mesh::Helpers::Registry.instance.goal_departure(requester:, capability:)` to check a
+recent loss against the same rule. This read returns `nil` unless the local
+client observed exactly one matching provider leave and has no live approved
+alternative. A matching result is a frozen hash containing `version`,
+`transition_id`, `agent_id`, `node`, `generation`, `reason` and the requested
+`capability`. Recheck it before acting. Rejoining withdraws the warning.
+The result can prompt an alternative check and grants no credit.
+
 ### Sending Messages
 
 Pass `hops:` when forwarding a message. Mesh rejects messages at or above
 `routing.max_hops` with `sent: false` and `error: :max_hops_exceeded`.
+All patterns exclude offline and expired recipients. When none remain, the result is
+`{ sent: false, error: :no_live_recipient, delivered_to: [], count: 0 }`.
 Rejected messages never enter the local history.
+
+The registry records local routing decisions. A positive `sent` means that the registry
+selected at least one live target at that instant. It does not confirm network delivery,
+worker acceptance or task completion. A successful task request is pending until a
+matching reply or its deadline. A registered offline recipient cannot silently route
+to another agent through a same-named capability.
+
+For a task, `to:` selects an exact registered ID first. Otherwise Mesh selects
+a live agent advertising that capability. If the agent withdraws the capability
+before the local routing decision, Mesh returns `:no_live_recipient` and releases
+the pending request and delegation. Directly addressed agents need no advertisement.
 
 ```ruby
 # Unicast to specific agent
@@ -125,7 +146,7 @@ Legion::Extensions::Mesh::Runners::Mesh.send_message(
   payload: { task: "review PR #123" }
 )
 
-# Broadcast to all registered agents
+# Broadcast to live agents
 Legion::Extensions::Mesh::Runners::Mesh.send_message(
   from: "coordinator",
   pattern: :broadcast,
@@ -140,6 +161,12 @@ Legion::Extensions::Mesh::Runners::Mesh.send_message(
 Legion::Extensions::Mesh::Runners::Mesh.find_agents(capability: :code_review)
 # => { agents: ["agent-42", "agent-7"], count: 2 }
 
+# List live agents explicitly. A nil capability alone matches nobody.
+Legion::Extensions::Mesh::Runners::Mesh.find_agents(list: true)
+
+# The hosted agent card reads the same registry, with distinct capability names.
+Legion::Extensions::Mesh::Helpers::Registry.instance.live_capabilities
+
 # Mesh status
 Legion::Extensions::Mesh::Runners::Mesh.mesh_status
 # => { total: 5, online: 4, message_count: 23 }
@@ -152,9 +179,18 @@ Legion::Extensions::Mesh::Runners::Mesh.unregister(agent_id: "agent-42")
 # => { unregistered: true }
 ```
 
-When an agent unregisters with transport connected, Mesh publishes `mesh.departure`
-on `amq.fanout`. Downstream consumers such as `lex-apollo` can use this to
-detect when a sole capability expert leaves.
+Mesh marks a silent peer offline. It publishes `mesh.departure` on
+`amq.fanout` when an agent unregisters or a previously live peer expires
+under `gossip.peer_ttl`. Each observer attempts publication once per removed
+generation when connected. Version 1 retains `agent_id`, `capabilities` and
+`departed_at` and adds `version`, `node`, `generation`, `transition_id` and
+`reason` (`unregistered` or `expired`). Observers can correlate the same
+registration and generation by transition ID.
+
+The registry retains up to `gossip.max_peers_per_message` recent removals
+in memory for at most `gossip.peer_ttl` seconds. A new heartbeat generation
+or a newer registration after a daemon restart replaces this record. An
+incoming departure notice cannot establish local evidence for planning.
 
 ### Preference Exchange
 
@@ -177,8 +213,13 @@ The exclusive preference queue binds to the `agent` exchange with the exact
 key `agent.<client_name>.preferences`. Without an identity or transport, Mesh
 returns public defaults and publishes nothing. A rejected publication also
 returns defaults and releases the pending callback. An accepted request still
-needs a matching peer reply before its deadline. A hosted listener resolves
-requests made through the runner module. Each standalone
+needs a matching peer reply before its deadline. Hosted senders, the listener
+and the expiry job share pending callbacks for the configured node. The first
+listener keeps registrations made during startup. Changing the node or
+replacing or stopping the listener retires its callbacks. The replacement
+accepts new requests while the old listener clears its callbacks. A late
+cancellation from the old listener leaves the replacement intact. Callbacks
+stay in memory and run once after the matching profile is cached. Each standalone
 `Legion::Extensions::Mesh::Client` owns its own pending requests, so direct
 callers must dispatch the reply to the same client.
 
@@ -215,6 +256,16 @@ Mesh refuses private reads and writes on those hosts and still permits scoped er
 `Legion::Extensions::Mesh::Helpers::PreferenceProfile.for_turn(seeds:, entries:, recall:, owner_id: nil)` works on data already scoped by the host to one person, agent, project and task. Pass prior local preferences as `seeds`, then human changes and withdrawals in order of increasing specificity as `entries`. A temporary exception changes only this result. The method performs no storage or network operations.
 
 The result contains `preferences` by domain and the remaining `recall` data. Evidence joins a typed setting only through a shared source or explicit fact reference in that domain. A matching topic alone carries no authority. Unrelated free text stays in the data channel. Private records and profiles with learned sources cannot enter the peer cache.
+
+## Operation logs
+
+Use debug logs to inspect actor intervals, routing inputs, trust decisions and
+preference counts. Info events include elapsed milliseconds for local routes,
+task replies, delegations, preference selection and GAIA delivery. For a
+private GAIA frame, `action=gaia_publish` reports the transport result and
+`action=gaia_deliver` reports the receiving bridge's decision. A successful
+publication alone does not establish delivery. Warnings identify rejected
+routes, unavailable listeners and failed submissions.
 
 ## Deployment settings
 
@@ -299,6 +350,24 @@ the active GAIA bridge without generating a task or relationship. The receiver
 functions are excluded from HTTP and MCP. The scheduler can allocate additional
 workers to other Mesh subscriptions without duplicating a GAIA receiver.
 
+### Optional Teams delivery receipts
+
+Both GAIA bridges opt in with `delivery_receipts: true` when attaching.
+For eligible personal Teams replies, the router supplies a deadline and the
+worker requests a receipt by returning a matching binding digest. They use
+the optional `teams_delivery_v1` metadata entry on ordinary frames. Other
+conversations and older callers can omit it.
+
+After the channel returns a message ID, the router can publish one typed
+receipt on the existing `agent.<worker_id>` route. Its body carries only
+`kind`, `id`, `worker_id`, `in_reply_to`, `binding`, `response_id` and
+`expires_at`. Mesh routes it to `confirm_delivery` on the active worker.
+The worker must match the durable pending reply and confirm the receipt
+explicitly. A receipt never enters the conversation as input. Publication
+alone grants no credit. An ambiguous channel send is terminal. A failed
+receipt publication can retry against a confirmed send without sending
+the reply again.
+
 ### Broker configuration
 
 Upgrade router and worker together. The existing exchange names, keys and
@@ -318,8 +387,9 @@ Set these values under `extensions.mesh.gaia_router` on each participating host.
 Keep private keys out of Mesh settings. The native key loader resolves a signing
 ID below `crypt.ed25519.vault_key_prefix`. A missing or mismatched key prevents
 publication. The signature covers the frame's exact bytes, sender role, worker,
-tenant-scoped exchange and route. Both directions require the original route
-token. GAIA checks the authenticated identity, routing time and reply destination.
+tenant-scoped exchange and route. Ordinary input and output frames carry
+the original route token. Receipts carry a binding digest instead. GAIA checks
+the authenticated identity, routing time and reply destination.
 
 Run one active router per tenant and reply address. Allow the router's receiving
 connection to declare and delete the exclusive, temporary `gaia.outbound.owner`
@@ -340,6 +410,12 @@ failures under its bounded policy. Invalid or stale frames are rejected.
 Both endpoints must be attached to the same process. Each Lite message needs a
 single-use authorization from the current local sender. Lite requires no signing
 keys or Vault access. The framework owns acknowledgement and cancellation.
+On LegionIO 1.9.61 and later, shutdown stops new callbacks and lets active
+deliveries finish before the host closes each listener's channel. This also
+applies to gossip and preference listeners. Every pooled GAIA worker closes
+callback admission during shutdown, even if another worker claimed the role
+or the opposite bridge was never attached. Older hosts retain direct Lite
+consumer cancellation.
 Revoking a session prevents stale callbacks from reaching its replacement.
 
 ## Actors

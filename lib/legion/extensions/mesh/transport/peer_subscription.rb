@@ -8,7 +8,9 @@ module Legion
         # Lite queues use the host's subscribe callback without a Bunny consumer.
         module PeerSubscription
           def initialize(**)
-            super if enabled?
+            active = enabled?
+            log.debug { "action=peer_subscription enabled=#{active}" }
+            super if active
           end
 
           def prepare(**)
@@ -23,12 +25,22 @@ module Legion
 
           def activate(**)
             return unless @queue && enabled?
-            return super() unless transport_lite_mode?
 
-            subscribe if @dedicated_channel&.open? && !@consumer
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+            result = if transport_lite_mode?
+                       subscribe if @dedicated_channel&.open? && !@consumer
+                     else
+                       super()
+                     end
+            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+            log.info "action=activate_peer_subscription consumer=#{!@consumer.nil?} elapsed_ms=#{elapsed_ms}"
+            result
           end
 
           def cancel(**)
+            # LegionIO 1.9.61 introduced callback-aware cancellation. Retire the
+            # legacy Lite branch when that is the minimum supported host.
+            return super() if Legion::Extensions::Actors::Subscription.method_defined?(:wait_for_callbacks)
             return true unless @queue
             return super() unless transport_lite_mode?
 

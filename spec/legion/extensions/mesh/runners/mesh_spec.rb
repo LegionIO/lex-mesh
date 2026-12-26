@@ -78,6 +78,50 @@ RSpec.describe Legion::Extensions::Mesh::Runners::Mesh do
     end
   end
 
+  describe 'live recipient selection' do
+    let(:start) { Time.utc(2026, 1, 1) }
+    let(:rejected) { { sent: false, delivered_to: [], count: 0, error: :no_live_recipient } }
+
+    before { allow(Time).to receive(:now).and_return(start) }
+
+    it 'rejects empty routes without retaining a message or claiming a delivery' do
+      expect(client.send_message(from: 'requester', to: 'missing')).to eq(rejected)
+      expect(client.send_message(from: 'requester', pattern: :multicast, capability: :review)).to eq(rejected)
+      expect(client.send_message(from: 'requester', pattern: :broadcast)).to eq(rejected)
+      expect(client.mesh_status[:message_count]).to eq(0)
+    end
+
+    it 'uses the same recipients on discovery, direct routes, fanout and recovery' do
+      client.register(agent_id: 'first', capabilities: [:review])
+      client.register(agent_id: 'second', capabilities: [:review])
+      allow(Time).to receive(:now).and_return(start + 31)
+      client.heartbeat(agent_id: 'second')
+      expect(client.find_agents(capability: nil)).to eq(agents: [], count: 0)
+      expect(client.find_agents(list: 'true')).to eq(agents: [], count: 0)
+      expect(client.find_agents(list: true)).to eq(agents: ['second'], count: 1)
+      expect(client.find_agents(capability: :unknown, list: true)).to eq(agents: [], count: 0)
+      expect(client.find_agents(capability: :review)).to eq(agents: ['second'], count: 1)
+      expect(client.send_message(from: 'requester', to: 'first')).to eq(rejected)
+      expect(client.send_message(from: 'requester', pattern: :broadcast)).to include(delivered_to: ['second'], count: 1)
+      expect(client.send_message(from: 'requester', capability: :review, pattern: :multicast)).to include(delivered_to: ['second'], count: 1)
+      expect(client.mesh_status).to include(online: 1, total: 2, message_count: 2)
+      client.heartbeat(agent_id: 'first')
+      expect(client.send_message(from: 'requester', to: 'first')).to include(sent: true, delivered_to: ['first'])
+      expect(client.find_agents(list: true)[:count]).to eq(2)
+    end
+
+    it 'withholds routes and discovery while disabled and preserves registrations for recovery' do
+      client.register(agent_id: 'worker', capabilities: [:review])
+      Legion::Settings.with_overlay(extensions: { mesh: { enabled: false } }) do
+        expect(client.send_message(from: 'requester', to: 'worker')).to eq(rejected)
+        expect(client.find_agents(list: true)[:count]).to eq(0)
+        expect(client.find_agents(capability: :review)[:count]).to eq(0)
+        expect(client.mesh_status).to include(online: 0, total: 1, message_count: 0)
+      end
+      expect(client.find_agents(list: true)[:agents]).to eq(['worker'])
+    end
+  end
+
   describe '#find_agents' do
     it 'finds agents by capability' do
       client.register(agent_id: 'a1', capabilities: [:code_review])
