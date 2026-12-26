@@ -101,7 +101,7 @@ This local read sends no data, requests no work and grants no authority.
 An advertisement cannot prove that a check succeeded or that a person
 prefers the method.
 
-Use `Registry.instance.goal_departure(requester:, capability:)` to check a
+Use `Legion::Extensions::Mesh::Helpers::Registry.instance.goal_departure(requester:, capability:)` to check a
 recent loss against the same rule. This read returns `nil` unless the local
 client observed exactly one matching provider leave and has no live approved
 alternative. A matching result is a frozen hash containing `version`,

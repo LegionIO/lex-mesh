@@ -64,12 +64,12 @@ RSpec.describe Legion::Extensions::Mesh::Actor::PreferenceListener do
       instance
     end
 
-    def issue(label:)
+    def issue(label:, **)
       request = runner.query_preferences(target_agent_id: 'peer', callback: ->(_) { received << label })
       { correlation_id: request.fetch(:correlation_id), responding_agent_id: 'peer', profile: { tone: :formal } }
     end
 
-    it 'preserves startup registrations, drops retired callbacks and ignores late cancellation' do
+    it 'preserves startup registrations and ignores late cancellation' do
       startup = issue(label: :startup)
       first = listener
       expect(runner.handle_preference_response(**startup)).to eq(resolved: true)
@@ -77,12 +77,27 @@ RSpec.describe Legion::Extensions::Mesh::Actor::PreferenceListener do
       replacement = listener
       current = issue(label: :current)
       first.cancel
-      expect(runner.handle_preference_response(**old)).to eq(resolved: false)
+      expect(runner.handle_preference_response(**old)).to eq(resolved: true)
       expect(runner.handle_preference_response(**current)).to eq(resolved: true)
       retired = issue(label: :retired)
       replacement.cancel
       expect(runner.handle_preference_response(**retired)).to eq(resolved: false)
-      expect(received).to eq(%i[startup current])
+      expect(received).to eq(%i[startup old current])
+    end
+
+    it 'keeps pending callbacks while three pooled workers attach to one client' do
+      listeners = []
+      Legion::Settings.with_overlay({ extensions: { mesh: { workers: 3 } } }) do
+        listeners << listener
+        pending = issue(label: :pooled)
+        listeners << listener
+        listeners << listener
+
+        expect(runner.handle_preference_response(**pending)).to eq(resolved: true)
+        expect(received).to eq([:pooled])
+      ensure
+        listeners.reverse_each(&:cancel)
+      end
     end
 
     it 'does not restore old registrations after the node changes and returns' do

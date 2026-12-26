@@ -130,7 +130,8 @@ module Legion
               seen_at, registration = peer_times(seen_at: seen_at, registration: peer[:registered_at], now: observed)
               fresh = peer[:status].to_s == 'online' && fresh_heartbeat?(config: config, seen_at: seen_at, now: observed)
               prune_departures(now: observed, config: config) if @departures.key?(id)
-              previous = @peer_table.get(id) || @departures[id]
+              prior = @peer_table.get(id)
+              previous = prior || @departures[id]
               return false unless newer_peer?(peer: peer, previous: previous, registration: registration, seen_at: seen_at, fresh: fresh)
 
               # Gossip replaces a registration. Only the local heartbeat can
@@ -143,7 +144,9 @@ module Legion
               record = @agents.fetch(id)
               record.merge!(generation: generation, registered_at: registration || previous&.dig(:registered_at),
                             last_seen: seen_at, status: fresh ? :online : :offline)
-              @peer_table.upsert(id, record.merge(observed_live: fresh, observer: config[:client_name]&.dup&.freeze))
+              observer = config[:client_name]&.dup&.freeze
+              observation = live_observation(fresh: fresh, record: record, prior: prior, node: node, registration: registration)
+              @peer_table.upsert(id, record.merge(observed_live: fresh, observer: observer, live_observation: observation))
               true
             end
           end
@@ -353,8 +356,8 @@ module Legion
             id = agent[:agent_id]
             @agents.delete(id)
             agent[:capabilities].each { |cap| @capabilities[cap].delete(id) }
-            observed = peer && peer[:observed_live] && peer[:generation] == agent[:generation]
-            return if reason == 'expired' && !observed
+            observation = peer && peer[:generation] == agent[:generation] ? peer[:live_observation] : nil
+            return if reason == 'expired' && observation.nil?
 
             now = Time.now.utc
             config = settings
@@ -363,11 +366,28 @@ module Legion
             identity = json_dump([1, agent[:node], id, origin&.getutc&.iso8601(9), generation])
             notice = { version: 1, transition_id: Digest::SHA256.hexdigest(identity).freeze, agent_id: id.dup.freeze,
                        node: agent[:node]&.dup&.freeze, generation: generation, reason: reason }.freeze
+            capabilities = observation || agent[:capabilities]
             @departures[id] = notice.merge(registered_at: agent[:registered_at], last_seen: agent[:last_seen],
                                            removed_at: now, lifetime: config[:gossip][:peer_ttl], observer: peer&.dig(:observer),
-                                           offers: observed ? agent[:capabilities].dup.freeze : [])
+                                           offers: observation ? capabilities.dup.freeze : [])
             prune_departures(now: now, config: config)
-            notice.merge(departed_at: now.iso8601(9), capabilities: agent[:capabilities].dup)
+            notice.merge(departed_at: now.iso8601(9), capabilities: capabilities.dup)
+          end
+
+          # A relay can publish newer offline gossip for the same registration.
+          # Keep the last live observation until the owner advertises a newer lifetime.
+          def same_lifetime?(prior:, node:, registration:)
+            return false unless prior && prior[:node] == node
+
+            latest = prior[:last_seen] || prior[:registered_at]
+            !latest || !registration || registration <= latest
+          end
+
+          def live_observation(fresh:, record:, prior:, node:, registration:)
+            return record[:capabilities].dup.freeze if fresh
+            return unless same_lifetime?(prior: prior, node: node, registration: registration)
+
+            prior&.dig(:live_observation)
           end
 
           def prune_departures(now:, config:)

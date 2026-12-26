@@ -7,36 +7,26 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::PendingRequests do
   subject(:tracker) { described_class.new(default_ttl: 5) }
 
   describe '.hosted' do
-    it 'accepts new requests while the previous listener finishes retiring' do
+    it 'reattaches same-client listeners without retiring pending requests' do
       first = Object.new.freeze
       replacement = Object.new.freeze
-      retiring = Queue.new
-      release = Queue.new
       original = described_class.hosted(client_name: 'handoff', listener: first)
-      allow(original).to receive(:retire!).and_wrap_original do |retire|
-        retire.call
-        retiring << true
-        release.pop(timeout: 10)
-      end
+      original.register(correlation_id: 'old', callback: nil, ttl: 5)
 
-      owner = Thread.new { described_class.hosted(client_name: 'handoff', listener: replacement) }
-      expect(retiring.pop(timeout: 5)).to be(true)
-      sender = Thread.new do
-        current = described_class.hosted(client_name: 'handoff')
-        current.register(correlation_id: 'new', callback: nil, ttl: 5)
-        current
-      end
-      expect(sender.join(3)).not_to be_nil
-      described_class.detach(listener: first)
-      expect(sender.value.resolve(correlation_id: 'new', result: {})).to be(true)
-      release << true
-      expect(owner.value).to equal(sender.value)
+      owner = described_class.hosted(client_name: 'handoff', listener: replacement)
+      current = described_class.hosted(client_name: 'handoff')
+      current.register(correlation_id: 'new', callback: nil, ttl: 5)
+
+      expect(owner).to equal(original)
+      expect(current).to equal(original)
+      expect(original).to be_active
+      expect(original.resolve(correlation_id: 'old', result: {})).to be(true)
+
+      described_class.detach!(listener: replacement)
       expect(original).not_to be_active
+      expect(original.resolve(correlation_id: 'new', result: {})).to be(false)
     ensure
-      release << true
-      owner&.value
-      sender&.value
-      described_class.detach(listener: replacement)
+      described_class.detach!(listener: replacement)
     end
   end
 

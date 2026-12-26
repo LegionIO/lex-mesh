@@ -62,7 +62,7 @@ module Legion
           end
 
           def cancel(**)
-            Legion::Extensions::Mesh::Helpers::PendingRequests.detach(listener: @listener_token)
+            Legion::Extensions::Mesh::Helpers::PendingRequests.detach!(listener: @listener_token)
             log.debug 'action=cancel_preference_listener status=detached'
             super
           end

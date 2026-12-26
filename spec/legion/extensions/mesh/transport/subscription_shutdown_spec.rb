@@ -17,7 +17,7 @@ RSpec.describe 'Mesh shutdown on a callback-aware host' do
         @closed && !@in_flight
       end
 
-      def transport_lite_mode? = true
+      def transport_lite_mode?(**) = true
     end
   end
 
@@ -45,7 +45,7 @@ RSpec.describe 'Mesh shutdown on a callback-aware host' do
       receiver = Class.new(host) do
         include subscription
 
-        def role = :agent
+        def role(**) = :agent
       end
       actor = receiver.allocate
       actor.instance_variable_set(:@session, Object.new)

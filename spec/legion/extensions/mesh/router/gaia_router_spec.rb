@@ -211,7 +211,7 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::GaiaRouter do
         expect(options).to include(exchange: exchange, publisher_confirm: true, mandatory: true)
         expect(options[:envelope]).to include(content_encoding: 'encrypted/cs', routing_key: 'agent.worker-a', type: 'teams_delivery_v1')
         metadata = double('properties', content_type: 'application/json', content_encoding: 'encrypted/cs', headers: options[:envelope][:headers])
-        body = described_class::BrokerFrame.open(message: options[:payload], metadata: metadata, sender: :router, tenant_id: nil)
+        body = Legion::Extensions::Mesh::Helpers::GaiaRouter::BrokerFrame.open(message: options[:payload], metadata: metadata, sender: :router, tenant_id: nil)
         expect(body).to eq(receipt)
         expect(options[:payload]).not_to include(receipt[:response_id], receipt[:binding])
         outcomes.shift

@@ -16,7 +16,7 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry, '#goal_departure' do
   end
 
   before do
-    at_second(0)
+    at_second(seconds: 0)
     allow(client).to receive(:transport_connected?).and_return(true)
     allow(client).to receive(:publish_gossip_message)
     allow(Legion::Extensions::Mesh::Transport::Messages::MeshDeparture).to receive(:new).and_wrap_original do |constructor, **fields|
@@ -30,7 +30,7 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry, '#goal_departure' do
     end
   end
 
-  def at_second(seconds)
+  def at_second(seconds:, **)
     allow(Time).to receive(:now).and_return(start + seconds)
   end
 
@@ -42,17 +42,17 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry, '#goal_departure' do
 
   it 'keeps a brief silence reversible and expires one observed generation outside the membership monitor' do
     expect(announce).to eq(1)
-    at_second(4)
+    at_second(seconds: 4)
     expect(client.expire_silent_agents[:expired]).to eq(['reviewer'])
     expect(registry.goal_capability(**query)).to eq(available: false)
     expect(registry.goal_departure(**query)).to be_nil
     expect(sent).to be_empty
 
     expect(announce(generation: 8)).to eq(1)
-    at_second(9)
+    at_second(seconds: 9)
     client.publish_gossip
     expect(sent).to be_empty
-    at_second(13)
+    at_second(seconds: 13)
     2.times { client.publish_gossip }
     expect(client.unregister(agent_id: 'reviewer')).to eq(error: :not_found)
     expect(sent.size).to eq(1)
@@ -67,6 +67,19 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry, '#goal_departure' do
     expect(registry.messages).to be_empty
   end
 
+  it 'preserves a live departure signal across newer non-live gossip in the same lifetime' do
+    expect(announce).to eq(1)
+    expect(announce(generation: 8, status: 'offline', capabilities: ['comparison'])).to eq(1)
+    expect(registry.goal_capability(**query)).to eq(available: false)
+
+    at_second(seconds: 13)
+    client.publish_gossip
+
+    expect(sent).to contain_exactly(hash_including(type: 'mesh_departure', generation: 8, reason: 'expired',
+                                                   capabilities: %w[comparison other]))
+    expect(registry.goal_departure(**query)).to include(generation: 8, reason: 'expired')
+  end
+
   it 'does not let an old generation displace a restarted daemon or a valid rejoin' do
     announce
     client.unregister(agent_id: 'reviewer')
@@ -75,7 +88,7 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry, '#goal_departure' do
     expect(announce).to eq(0)
     expect(announce(generation: 6)).to eq(0)
     expect(registry.goal_departure(**query)).to eq(previous)
-    at_second(1)
+    at_second(seconds: 1)
     expect(announce(generation: 1, registered_at: Time.now.utc.iso8601(9))).to eq(1)
     expect(announce(generation: 15)).to eq(0)
     expect(registry.goal_departure(**query)).to be_nil
@@ -83,13 +96,13 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry, '#goal_departure' do
     client.unregister(agent_id: 'reviewer')
     expect(sent.map { |item| item[:transition_id] }.uniq.size).to eq(2)
     expect(registry.goal_departure(**query)).to include(generation: 1)
-    at_second(2)
+    at_second(seconds: 2)
     expect(announce(generation: 2, registered_at: (start + 1).iso8601(9))).to eq(1)
     expect(registry.goal_departure(**query)).to be_nil
   end
 
   it 'preserves the registration timestamp over relays and identifies a lifetime consistently at each observer' do
-    at_second(0.25)
+    at_second(seconds: 0.25)
     expect(announce(registered_at: (start + 0.125).iso8601(9))).to eq(1)
     expect(client.heartbeat(agent_id: 'reviewer')).to eq(error: :not_registered)
     snapshot = nil
@@ -99,7 +112,7 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry, '#goal_departure' do
     other = Legion::Extensions::Mesh::Client.new
     expect(other.merge_gossip(incoming_peers: [snapshot], sender: 'relay')).to include(merged: 1)
     client.unregister(agent_id: 'reviewer')
-    at_second(9)
+    at_second(seconds: 9)
     observed = []
     other.send(:mesh_registry).expire_peers { |notice| observed << notice }
     expect(observed).to contain_exactly(hash_including(transition_id: sent.first[:transition_id], reason: 'expired'))
@@ -109,7 +122,7 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry, '#goal_departure' do
 
   it 'allows a newer registration to restart its counter before expiry, including within the same second' do
     expect(announce).to eq(1)
-    at_second(0.5)
+    at_second(seconds: 0.5)
     expect(announce(generation: 1, registered_at: Time.now.utc.iso8601(9))).to eq(1)
     expect(announce(generation: 9)).to eq(0)
     expect(announce(generation: 1, registered_at: nil)).to eq(0)
@@ -121,7 +134,7 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry, '#goal_departure' do
   it 'rechecks each expiry if a peer rejoins during publication of another notice' do
     announce(agent_id: 'other')
     announce
-    at_second(9)
+    at_second(seconds: 9)
     notices = []
     registry.expire_peers do |notice|
       notices << notice[:agent_id]
@@ -147,7 +160,7 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry, '#goal_departure' do
     registry.register_agent('reviewer', node: 'peer', capabilities: [:comparison])
     registry.unregister_agent('reviewer')
     expect(registry.goal_departure(**query)).to be_nil
-    at_second(1)
+    at_second(seconds: 1)
     announce(generation: 8)
     client.unregister(agent_id: 'reviewer')
     expect(registry.goal_departure(**query)).to include(agent_id: 'reviewer')
@@ -177,7 +190,7 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry, '#goal_departure' do
   it 'does not transfer a peer observation to a different client during expiry' do
     announce
     Legion::Settings.with_overlay(extensions: { mesh: { client_name: 'different' } }) do
-      at_second(9)
+      at_second(seconds: 9)
       client.publish_gossip
       expect(registry.goal_departure(**query)).to be_nil
     end
@@ -185,7 +198,7 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry, '#goal_departure' do
 
   it 'records just one transition if explicit unregistration races with expiry' do
     announce
-    at_second(9)
+    at_second(seconds: 9)
     publications = Queue.new
     ready = Queue.new
     start_gate = Queue.new
@@ -209,7 +222,7 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry, '#goal_departure' do
 
   it 'keeps unknown or already stale advertisements out of the planning signal' do
     announce(last_seen: (start - 60).iso8601(9), registered_at: nil)
-    at_second(9)
+    at_second(seconds: 9)
     client.publish_gossip
     expect(registry.goal_departure(**query)).to be_nil
     expect(sent).to be_empty
@@ -224,10 +237,10 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry, '#goal_departure' do
       client.unregister(agent_id: agent_id)
     end
     expect(registry.goal_departure(**query)).to be_nil
-    at_second(1)
+    at_second(seconds: 1)
     announce(generation: 9)
     client.unregister(agent_id: 'reviewer')
-    at_second(10)
+    at_second(seconds: 10)
     Legion::Settings.with_overlay(extensions: { mesh: { gossip: { peer_ttl: 120 } } }) do
       expect(registry.goal_departure(**query)).to be_nil
     end
@@ -236,7 +249,7 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry, '#goal_departure' do
   it 'distinguishes a repeated generation from a new registration with the same counter' do
     announce
     client.unregister(agent_id: 'reviewer')
-    at_second(0.25)
+    at_second(seconds: 0.25)
     expect(announce).to eq(0)
     expect(registry.goal_departure(**query)).to include(generation: 7)
     expect(announce(registered_at: Time.now.utc.iso8601(9))).to eq(1)
@@ -250,10 +263,10 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry, '#goal_departure' do
     announce
     client.unregister(agent_id: 'reviewer')
     records = registry.instance_variable_get(:@departures)
-    at_second(7)
+    at_second(seconds: 7)
     client.publish_gossip
     expect(records).to have_key('reviewer')
-    at_second(8)
+    at_second(seconds: 8)
     client.publish_gossip
     expect(records).to be_empty
     expect(sent.size).to eq(1)
@@ -264,11 +277,11 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry, '#goal_departure' do
   it 'continues a local counter during retention but starts a new lifetime after expiry without a gossip tick' do
     registry.register_agent('worker')
     registry.unregister_agent('worker')
-    at_second(1)
+    at_second(seconds: 1)
     registry.register_agent('worker')
     expect(registry.agents.fetch('worker')[:generation]).to eq(2)
     registry.unregister_agent('worker')
-    at_second(9)
+    at_second(seconds: 9)
     registry.register_agent('worker')
     expect(registry.agents.fetch('worker')[:generation]).to eq(1)
   end

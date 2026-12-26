@@ -11,34 +11,36 @@ module Legion
           include Legion::Settings::Helper
 
           Owner = ::Data.define(:client_name, :listener, :requests)
-          HOST = Concurrent::AtomicReference.new
-          private_constant :Owner, :HOST
+          @host = Concurrent::AtomicReference.new
+          private_constant :Owner
 
           # A sender may register before the first listener finishes binding.
-          # A different node or replacement listener starts a fresh lifetime.
-          def self.hosted(client_name:, listener: nil, **)
-            name = client_name.to_s
-            previous = nil
-            owner = HOST.update do |current|
-              previous = current
-              if current.nil? || current.client_name != name || (listener && current.listener && !current.listener.equal?(listener))
-                Owner.new(name.dup.freeze, listener, new)
-              elsif listener && current.listener.nil?
-                current.with(listener: listener)
-              else
-                current
+          # A different node starts a fresh lifetime; pooled listeners re-attach.
+          class << self
+            def hosted(client_name:, listener: nil, **)
+              name = client_name.to_s
+              previous = nil
+              owner = @host.update do |current| # rubocop:disable ThreadSafety/ClassInstanceVariable
+                previous = current
+                if current.nil? || current.client_name != name
+                  Owner.new(name.dup.freeze, listener, new)
+                elsif listener && !current.listener.equal?(listener)
+                  current.with(listener: listener)
+                else
+                  current
+                end
               end
+              # The update block can retry. Retire only the owner actually replaced.
+              previous.requests.retire! if previous && !previous.requests.equal?(owner.requests)
+              owner.requests
             end
-            # The update block can retry. Retire only the owner actually replaced.
-            previous.requests.retire! if previous && !previous.requests.equal?(owner.requests)
-            owner.requests
-          end
 
-          def self.detach(listener:, **)
-            current = HOST.get
-            return unless listener && current && current.listener.equal?(listener)
+            def detach!(listener:, **)
+              current = @host.get # rubocop:disable ThreadSafety/ClassInstanceVariable
+              return unless listener && current && current.listener.equal?(listener)
 
-            current.requests.retire! if HOST.compare_and_set(current, nil)
+              current.requests.retire! if @host.compare_and_set(current, nil) # rubocop:disable ThreadSafety/ClassInstanceVariable
+            end
           end
 
           def initialize(default_ttl: nil, **)

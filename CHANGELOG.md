@@ -8,8 +8,10 @@
 - Drain every GAIA subscription worker on callback-aware hosts, including workers without a session. Multi-worker shutdown and reload can finish with either or both bridge roles attached.
 - Retire old departure records on quiet gossip cycles and before local re-registration so an expired counter cannot carry into a new lifetime.
 - Keep a restarted peer's new registration distinct from delayed gossip. Reject stale generations after removal and keep a brief silence reversible.
+- Preserve a live peer's departure evidence and advertised capabilities across newer non-live gossip in the same registration lifetime.
+- Let the hosted preference tracker re-attach pooled listeners for the same client without retiring pending callbacks.
 - Let the host drain active gossip, preference and GAIA callbacks during Lite shutdown or reload. Keep the existing cancellation path on hosts before LegionIO 1.9.61.
-- Share pending preference callbacks across the current node's hosted runners, listener and expiry job. Keep concurrent first registrations, retire callbacks when the node or listener changes and isolate standalone clients.
+- Share pending preference callbacks across the current node's hosted runners, listener and expiry job. Keep concurrent first registrations, retire callbacks when the node changes or the active listener detaches, and isolate standalone clients.
 - Switch listener ownership atomically so new preference requests can proceed while the previous listener clears its callbacks.
 - Recheck a selected worker's requested capability before recording the local route. If the worker withdraws it, cancel the pending task and revoke its delegation.
 - Apply current heartbeat and gossip lifetimes under the same registry lock for capability lookup, explicit live lists, unicast, multicast and broadcast.

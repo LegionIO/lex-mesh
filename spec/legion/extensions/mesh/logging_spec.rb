@@ -74,7 +74,7 @@ RSpec.describe 'Mesh operation logs' do
   end
 
   it 'reports GAIA projection counts and scope decisions without changing the selected preferences' do
-    allow(profile::Turn).to receive(:log).and_return(logger)
+    allow(Legion::Extensions::Mesh::Helpers::PreferenceProfile::Turn).to receive(:log).and_return(logger)
     allow(profile).to receive(:log).and_return(logger)
     entry = { domain: 'tone', value: 'formal', source: 'explicit' }
     expect(profile.for_turn(entries: [entry])[:preferences].size).to eq(1)
