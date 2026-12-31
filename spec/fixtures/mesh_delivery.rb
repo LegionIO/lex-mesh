@@ -35,7 +35,7 @@ begin
   gossip.activate
   peers = [
     { agent_id: 'host-agent', node: 'host-agent', generation: 1, capabilities: ['other'] },
-    { agent_id: 'remote-agent', node: 'relay', generation: 1, capabilities: ['review'] }
+    { agent_id: 'remote-agent', node: 'relay', generation: 1, status: :online, last_seen: Time.now.utc.to_s, capabilities: ['review'] }
   ]
   Legion::Extensions::Mesh::Transport::Messages::Gossip.new(sender: 'relay', peers: peers).publish
   raise 'remote peer missing' unless Legion::Extensions::Mesh::Runners::Mesh.find_agents(capability: :review)[:agents] == ['remote-agent']
@@ -55,7 +55,15 @@ begin
   rejected = Legion::Extensions::Mesh::Runners::Preferences.query_preferences(target_agent_id: 'unroutable')
   raise 'unroutable query left pending' unless rejected[:source] == :local_default && rejected[:error] == :query_failed
 ensure
-  listener&.cancel
-  gossip&.cancel
-  Legion::Transport::Connection.shutdown
+  begin
+    receivers = [listener, gossip].compact
+    receivers.each(&:cancel)
+    if Legion::Extensions::Actors::Subscription.method_defined?(:wait_for_callbacks)
+      receivers.each do |actor|
+        raise 'Mesh callbacks did not drain' unless actor.wait_for_callbacks(deadline: Process.clock_gettime(Process::CLOCK_MONOTONIC))
+      end
+    end
+  ensure
+    Legion::Transport::Connection.shutdown
+  end
 end

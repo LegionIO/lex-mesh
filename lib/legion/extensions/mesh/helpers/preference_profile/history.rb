@@ -105,10 +105,20 @@ module Legion
             end
 
             def effective(**)
-              return [] if unavailable_reason(:retrieve_by_domain) || Legion::Extensions::Mesh::Helpers::PreferenceProfile.blocked?(owner_id: @owner_id)
+              reason = unavailable_reason(:retrieve_by_domain)
+              reason = :identity_blocked if !reason && Legion::Extensions::Mesh::Helpers::PreferenceProfile.blocked?(owner_id: @owner_id)
+              if reason
+                log.debug { "action=resolve_preferences status=skipped reason=#{reason}" }
+                return []
+              end
 
               entries, failure = read
-              return [] if failure
+              if failure
+                log.warn "action=resolve_preferences status=failed reason=#{failure}"
+                return []
+              end
+
+              log.debug { "action=resolve_preferences entries=#{entries.size}" }
 
               candidates(entries).group_by { |item| item[:domain] }.sort.map do |_domain, options|
                 selected = latest(options)

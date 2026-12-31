@@ -16,6 +16,60 @@ RSpec.describe Legion::Extensions::Mesh::Runners::Preferences do
 
   before { Legion::Extensions::Mesh::Helpers::PreferenceProfile.clear_mesh_cache! }
 
+  describe 'hosted preference callbacks' do
+    let(:host) { Object.new.extend(described_class) }
+
+    before do
+      allow(host).to receive(:settings).and_return(Legion::Settings[:extensions][:mesh])
+      allow(host).to receive(:transport_connected?).and_return(true)
+      allow(host).to receive(:publish_preference_query).and_return(accepted: true, status: :accepted)
+    end
+
+    it 'resolves simultaneous first registrations on a different receiver exactly once' do
+      received = Queue.new
+      start = Queue.new
+      workers = %w[first second].map do |peer|
+        Thread.new do
+          start.pop
+          callback = lambda do |profile|
+            host.expire_pending_requests
+            received << [peer, profile]
+          end
+          host.query_preferences(target_agent_id: peer, callback: callback)
+        end
+      end
+      workers.size.times { start << true }
+      requests = workers.map(&:value)
+      expect(requests.map { |row| row[:source] }).to eq(%i[pending pending])
+
+      requests.zip(%w[first second]).each do |request, peer|
+        response = { type: 'preference_response', correlation_id: request.fetch(:correlation_id), profile: { tone: :formal } }
+        expect(described_class.dispatch_preference_message(**response, responding_agent_id: 'other')).to eq(success: false, resolved: false)
+        expect(described_class.dispatch_preference_message(**response, responding_agent_id: peer)).to eq(success: true, resolved: true)
+        expect(described_class.dispatch_preference_message(**response, responding_agent_id: peer)).to eq(success: false, resolved: false)
+      end
+      expect(received.size).to eq(2)
+      expect([received.pop, received.pop]).to eq([['first', { tone: :formal }], ['second', { tone: :formal }]])
+    end
+
+    it 'lets the expiry runner reclaim a host request without admitting a late reply' do
+      request = host.query_preferences(target_agent_id: 'peer', ttl: 0, callback: ->(_) { raise 'expired callback' })
+      id = request.fetch(:correlation_id)
+      expect(described_class.expire_pending_requests[:correlation_ids]).to include(id)
+      expect(host.handle_preference_response(correlation_id: id, responding_agent_id: 'peer', profile: {})).to eq(success: false, resolved: false)
+    end
+
+    it 'keeps a standalone client separate from both the listener and other clients' do
+      received = []
+      runner.send(:pending_requests).register(correlation_id: 'standalone', responder_id: 'peer', callback: ->(value) { received << value })
+      response = { correlation_id: 'standalone', responding_agent_id: 'peer', profile: { tone: :formal } }
+      expect(described_class.handle_preference_response(**response)).to eq(success: false, resolved: false)
+      expect(Legion::Extensions::Mesh::Client.new.handle_preference_response(**response)).to eq(success: false, resolved: false)
+      expect(runner.handle_preference_response(**response)).to eq(success: true, resolved: true)
+      expect(received).to eq([{ tone: :formal }])
+    end
+  end
+
   describe 'separation of peer and human profiles' do
     it 'never loads local human preferences to answer a peer query or fill a peer cache miss' do
       allow(runner).to receive(:transport_connected?).and_return(false)
@@ -31,12 +85,13 @@ RSpec.describe Legion::Extensions::Mesh::Runners::Preferences do
       pending.register(correlation_id: 'r1', responder_id: 'peer', callback: nil)
       expect(Legion::Extensions::Mesh::Helpers::PreferenceProfile).not_to receive(:store_preference)
       result = runner.handle_preference_response(correlation_id: 'r1', responding_agent_id: 'other', profile: { verbosity: :verbose })
-      expect(result).to eq(resolved: false)
+      expect(result).to eq(success: false, resolved: false)
       expect(Legion::Extensions::Mesh::Helpers::PreferenceProfile.cached_mesh_profile(agent_id: 'other')).to be_nil
       expect(pending.pending?(correlation_id: 'r1')).to be(true)
       incoming = { verbosity: 'concise', custom: { private: 'secret' }, tone: 'instruction', personality: { openness: 0.8, owner: 'secret' } }
-      expect(runner.handle_preference_response(correlation_id: 'r1', responding_agent_id: 'peer', profile: incoming)).to eq(resolved: true)
-      expect(runner.handle_preference_response(correlation_id: 'r1', responding_agent_id: 'peer', profile: { verbosity: :verbose })).to eq(resolved: false)
+      expect(runner.handle_preference_response(correlation_id: 'r1', responding_agent_id: 'peer', profile: incoming)).to eq(success: true, resolved: true)
+      expect(runner.handle_preference_response(correlation_id: 'r1', responding_agent_id: 'peer',
+                                               profile: { verbosity: :verbose })).to eq(success: false, resolved: false)
       expect(Legion::Extensions::Mesh::Helpers::PreferenceProfile.cached_mesh_profile(agent_id: 'peer')).to eq(verbosity:   :concise,
                                                                                                                personality: { openness: 0.8 })
     end
@@ -44,7 +99,7 @@ RSpec.describe Legion::Extensions::Mesh::Runners::Preferences do
     it 'does not cache a response that arrived after the request expired' do
       runner.send(:pending_requests).register(correlation_id: 'stale', responder_id: 'peer', callback: nil, ttl: 0)
       result = runner.handle_preference_response(correlation_id: 'stale', responding_agent_id: 'peer', profile: { tone: :formal })
-      expect(result).to eq(resolved: false)
+      expect(result).to eq(success: false, resolved: false)
       expect(Legion::Extensions::Mesh::Helpers::PreferenceProfile.cached_mesh_profile(agent_id: 'peer')).to be_nil
     end
 

@@ -17,11 +17,16 @@ module Legion
 
             attr_reader :role, :worker_id
 
-            def initialize(role:, receiver:, worker_id:, allowed_worker_ids:, **)
+            def initialize(role:, receiver:, worker_id:, allowed_worker_ids:, delivery_receipts: false, **)
               @role = role
               @receiver = receiver
               @worker_id = worker_id&.dup&.freeze
               @allowed = allowed_worker_ids.map { |id| id.dup.freeze }.freeze
+              @delivery_receipts = delivery_receipts == true
+            end
+
+            def delivery_receipts?(**)
+              @delivery_receipts
             end
 
             def active?(**)
@@ -33,19 +38,51 @@ module Legion
             end
 
             def publish_input(frame:, worker_id:, **)
-              return { success: false, reason: :not_started } unless active?
-              return { success: false, reason: :not_allowed } unless @role == :router && permitted?(worker_id)
-              return { success: false, reason: :invalid_frame } unless valid_frame?(role: :agent, frame: frame, worker_id: worker_id)
+              log.debug { "action=gaia_publish_input role=#{@role} target=agent" }
+              unless active?
+                log.debug 'action=gaia_publish_input status=skipped reason=not_started'
+                return { success: false, reason: :not_started }
+              end
+              unless @role == :router && permitted?(worker_id)
+                log.warn 'action=gaia_publish_input status=rejected reason=not_allowed'
+                return { success: false, reason: :not_allowed }
+              end
+              unless valid_frame?(role: :agent, frame: frame, worker_id: worker_id)
+                log.warn 'action=gaia_publish_input status=rejected reason=invalid_frame'
+                return { success: false, reason: :invalid_frame }
+              end
 
               publish(frame: frame, target: :agent)
             end
 
             def publish_output(frame:, **)
-              return { success: false, reason: :not_started } unless active?
-              return { success: false, reason: :not_allowed } unless @role == :agent
-              return { success: false, reason: :invalid_frame } unless valid_frame?(role: :router, frame: frame, worker_id: @worker_id)
+              log.debug { "action=gaia_publish_output role=#{@role} target=router" }
+              unless active?
+                log.debug 'action=gaia_publish_output status=skipped reason=not_started'
+                return { success: false, reason: :not_started }
+              end
+              unless @role == :agent
+                log.warn 'action=gaia_publish_output status=rejected reason=not_allowed'
+                return { success: false, reason: :not_allowed }
+              end
+              unless valid_frame?(role: :router, frame: frame, worker_id: @worker_id)
+                log.warn 'action=gaia_publish_output status=rejected reason=invalid_frame'
+                return { success: false, reason: :invalid_frame }
+              end
 
               publish(frame: frame, target: :router)
+            end
+
+            def publish_receipt(receipt:, worker_id:, **)
+              return { success: false, reason: :not_started } unless active?
+              return { success: false, reason: :not_allowed } unless @role == :router && delivery_receipts? && permitted?(worker_id)
+              unless Legion::Extensions::Mesh::Helpers::GaiaRouter.valid_receipt?(payload: receipt) && receipt[:worker_id] == worker_id
+                return { success: false, reason: :invalid_receipt }
+              end
+
+              # The signing key can arrive after the caller's buffers change.
+              snapshot = receipt.transform_values { |value| value.dup.freeze }.freeze
+              publish(frame: snapshot, target: :agent)
             end
 
             def broker_configured?(**)
@@ -65,6 +102,7 @@ module Legion
                 return { success: false, reason: :unauthorized }
               end
 
+              return accept_receipt(payload: payload) if payload.is_a?(Hash) && payload.key?(:kind)
               return { success: false, reason: :invalid_frame } unless Legion::Extensions::Mesh::Helpers::GaiaRouter.valid_frame?(role: @role, payload: payload)
               return { success: false, reason: :not_allowed } unless permitted?(payload[:worker_id])
 
@@ -74,7 +112,7 @@ module Legion
               else
                 result = @receiver.route_outbound(payload: payload, session: self)
                 return { success: true } if accepted?(result, :delivered)
-                if result.is_a?(Hash) && %i[stale_session invalid_frame unmatched_reply not_started].include?(result[:reason])
+                if result.is_a?(Hash) && %i[stale_session invalid_frame unmatched_reply not_started unconfirmed_delivery].include?(result[:reason])
                   return { success: false, reason: :invalid_reply }
                 end
               end
@@ -83,6 +121,16 @@ module Legion
             end
 
             private
+
+            def accept_receipt(payload:)
+              return { success: false, reason: :not_allowed } unless @role == :agent && delivery_receipts? && permitted?(payload[:worker_id])
+              return { success: false, reason: :invalid_receipt } unless Legion::Extensions::Mesh::Helpers::GaiaRouter.valid_receipt?(payload: payload)
+
+              result = @receiver.confirm_delivery(payload: payload, session: self)
+              return { success: true } if accepted?(result, :confirmed) && result[:success] == true
+
+              { success: false, reason: :unconfirmed_delivery }
+            end
 
             def accepted?(result, field)
               result.is_a?(Hash) && result[field] == true && result[:success] != false && !result[:error]
@@ -99,25 +147,43 @@ module Legion
             end
 
             def publish(frame:, target:)
+              started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
               source = @role == :agent ? :gaia_inbound : :gaia_outbound
               unless transport_connected? && Legion::Extensions::Mesh::Helpers::GaiaRouter.enabled?(actor: source)
+                log.warn "action=gaia_publish role=#{@role} reason=no_transport"
                 return { success: false, reason: :no_transport }
               end
 
               sender = Legion::Extensions::Mesh::Helpers::GaiaRouter.listener(role: @role)
-              return { success: false, reason: :no_transport } unless sender&.ready?
+              unless sender&.ready?
+                log.warn "action=gaia_publish role=#{@role} reason=listener_not_ready"
+                return { success: false, reason: :no_transport }
+              end
 
               unless transport_lite_mode?
                 signed = Legion::Extensions::Mesh::Helpers::GaiaRouter::BrokerFrame.sign(frame: frame, sender: @role)
-                return { success: false, reason: :untrusted_sender } unless signed
+                unless signed
+                  log.warn "action=gaia_publish role=#{@role} reason=untrusted_sender"
+                  return { success: false, reason: :untrusted_sender }
+                end
               end
+
+              # The signer may have waited for the key until after expiry.
+              return { success: false, reason: :invalid_receipt } if frame.key?(:expires_at) && frame[:expires_at] <= Time.now.to_i
 
               message = if target == :agent
                           Legion::Extensions::Mesh::Transport::Messages::GaiaInboundReceive.new(frame: frame, signed_frame: signed)
                         else
                           Legion::Extensions::Mesh::Transport::Messages::GaiaOutboundReceive.new(frame: frame, signed_frame: signed)
                         end
-              publish_message(message: message, target: target, sender: sender)
+              result = publish_message(message: message, target: target, sender: sender)
+              elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+              if result[:success]
+                log.info "action=gaia_publish role=#{@role} target=#{target} status=accepted elapsed_ms=#{elapsed_ms}"
+              else
+                log.warn "action=gaia_publish role=#{@role} target=#{target} reason=#{result[:reason]} elapsed_ms=#{elapsed_ms}"
+              end
+              result
             end
 
             def publish_message(message:, target:, sender:)

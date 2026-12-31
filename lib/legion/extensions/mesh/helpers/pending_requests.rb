@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'concurrent/atomic/atomic_reference'
 require 'legion/extensions/mesh/helpers/validation'
 
 module Legion
@@ -8,6 +9,44 @@ module Legion
       module Helpers
         class PendingRequests
           include Legion::Settings::Helper
+
+          Owner = ::Data.define(:client_name, :listeners, :requests)
+          @host = Concurrent::AtomicReference.new
+          private_constant :Owner
+
+          # A sender may register before the first listener finishes binding.
+          # A different node starts a fresh lifetime; pooled listeners re-attach.
+          class << self
+            def hosted(client_name:, listener: nil, **)
+              name = client_name.to_s
+              previous = nil
+              owner = @host.update do |current| # rubocop:disable ThreadSafety/ClassInstanceVariable
+                previous = current
+                if current.nil? || current.client_name != name
+                  Owner.new(name.dup.freeze, [listener].compact.freeze, new)
+                elsif listener && !current.listeners.include?(listener)
+                  current.with(listeners: (current.listeners + [listener]).freeze)
+                else
+                  current
+                end
+              end
+              # The update block can retry. Retire only the owner actually replaced.
+              previous.requests.retire! if previous && !previous.requests.equal?(owner.requests)
+              owner.requests
+            end
+
+            def detach!(listener:, **)
+              previous = nil
+              owner = @host.update do |current| # rubocop:disable ThreadSafety/ClassInstanceVariable
+                previous = current
+                next current unless listener && current && current.listeners.include?(listener)
+
+                remaining = current.listeners.reject { |token| token.equal?(listener) }
+                current.with(listeners: remaining.freeze) unless remaining.empty?
+              end
+              previous.requests.retire! if previous && owner.nil?
+            end
+          end
 
           def initialize(default_ttl: nil, **)
             @default_ttl = default_ttl
@@ -24,6 +63,8 @@ module Legion
             Legion::Extensions::Mesh::Helpers::Validation.validate_ttl!(value: duration, key: :request_ttl)
 
             @mutex.synchronize do
+              return false if @retired
+
               @requests[correlation_id] = {
                 callback:      callback,
                 responder_id:  responder_id.nil? ? nil : responder_id.to_s.dup.freeze,
@@ -31,6 +72,18 @@ module Legion
                 ttl:           duration
               }
             end
+          end
+
+          def retire!(**)
+            @mutex.synchronize do
+              @retired = true
+              @requests.clear
+            end
+            nil
+          end
+
+          def active?(**)
+            @mutex.synchronize { !@retired }
           end
 
           def resolve(correlation_id:, result:, responder_id: nil, **)

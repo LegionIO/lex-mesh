@@ -128,7 +128,12 @@ module Legion
             end
 
             def effective_preferences(owner_id:, agent_id: nil, runner: nil, **)
-              history_for(owner_id: owner_id, agent_id: agent_id, runner: runner).effective
+              started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+              log.debug { "action=effective_preferences runner_supplied=#{!runner.nil?}" }
+              selected = history_for(owner_id: owner_id, agent_id: agent_id, runner: runner).effective
+              elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+              log.info "action=effective_preferences selected=#{selected.size} elapsed_ms=#{elapsed_ms}"
+              selected
             end
 
             def fetch_preference_traces(owner_id:, agent_id: nil, runner: nil, **)
@@ -142,16 +147,40 @@ module Legion
 
             def store_preference(owner_id:, domain:, value:, source: 'explicit', agent_id: nil, runner: nil, evidence_id: nil, **context)
               agent_id = local_agent_id(agent_id)
-              return { stored: false, reason: :invalid_scope } unless owner_default?(context, owner_id.to_s, agent_id)
+              started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+              unless owner_default?(context, owner_id.to_s, agent_id)
+                log.warn 'action=store_preference status=rejected reason=invalid_scope'
+                return { stored: false, reason: :invalid_scope }
+              end
 
               preference = normalize_preference(domain: domain, value: value, source: source)
-              return { stored: false, reason: :invalid_preference } unless preference
+              unless preference
+                log.warn 'action=store_preference status=rejected reason=invalid_preference'
+                return { stored: false, reason: :invalid_preference }
+              end
 
-              history_for(owner_id: owner_id, agent_id: agent_id, runner: runner).store(preference: preference, evidence_id: evidence_id)
+              log.debug { "action=store_preference domain=#{preference[:domain]} source=#{preference[:source]} evidence=#{!evidence_id.nil?}" }
+              result = history_for(owner_id: owner_id, agent_id: agent_id, runner: runner).store(preference: preference, evidence_id: evidence_id)
+              elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+              if result[:stored]
+                log.info "action=store_preference stored=true duplicate=#{result[:duplicate] == true} elapsed_ms=#{elapsed_ms}"
+              else
+                log.warn "action=store_preference stored=false reason=#{result[:reason]} elapsed_ms=#{elapsed_ms}"
+              end
+              result
             end
 
             def clear_preferences!(owner_id:, source: nil, agent_id: nil, runner: nil, **)
-              history_for(owner_id: owner_id, agent_id: agent_id, runner: runner).clear!(source: source)
+              started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+              log.debug { "action=clear_preferences source_filter=#{!source.nil?}" }
+              result = history_for(owner_id: owner_id, agent_id: agent_id, runner: runner).clear!(source: source)
+              elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+              if result[:cleared]
+                log.info "action=clear_preferences cleared=true count=#{result[:count]} elapsed_ms=#{elapsed_ms}"
+              else
+                log.warn "action=clear_preferences cleared=false reason=#{result[:reason]} count=#{result[:count] || 0} elapsed_ms=#{elapsed_ms}"
+              end
+              result
             end
 
             alias clear_preferences clear_preferences!
@@ -165,6 +194,7 @@ module Legion
                 @event_windows.delete(event_scope(agent_id, owner_id))
               end
               clear_mesh_cache!(agent_id: owner_id)
+              log.info "action=erase_partner local_cleared=true history_cleared=#{result[:cleared]} traces_deleted=#{result[:count] || 0}"
               { erased: result[:cleared], identity: owner_id, traces_deleted: result[:count] || 0, reason: result[:reason] }.compact
             end
 
@@ -309,16 +339,32 @@ module Legion
             def update_from_observation(owner_id:, signals:, agent_id: nil, runner: nil, **)
               agent_id = local_agent_id(agent_id)
               identity = owner_id.to_s
-              return { updated: false, reason: :missing_scope } unless valid_scope?(agent_id: agent_id, owner_id: identity)
-              return { updated: false, reason: :identity_blocked } if blocked?(owner_id: identity)
-              return { updated: false, reason: :identity_mismatch } unless observation_matches?(signals, identity, agent_id)
+              started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+              log.debug 'action=update_from_observation status=checking_scope'
+              reason = if !valid_scope?(agent_id: agent_id, owner_id: identity)
+                         :missing_scope
+                       elsif blocked?(owner_id: identity)
+                         :identity_blocked
+                       elsif !observation_matches?(signals, identity, agent_id)
+                         :identity_mismatch
+                       end
+              if reason
+                log.debug { "action=update_from_observation status=skipped reason=#{reason}" }
+                return { updated: false, reason: reason }
+              end
 
               evidence_id = signals[:observed_exchange_id] || signals[:feedback_id] || signals[:exchange_id]
               new_event = count_observation(agent_id, identity, evidence_id)
               preference = signals[:preference]
+              elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+              log.info "action=update_from_observation new_event=#{new_event} preference_present=#{!preference.nil?} elapsed_ms=#{elapsed_ms}"
               return { updated: new_event } if preference.nil?
               return { updated: false, reason: :duplicate } unless new_event
-              return { updated: false, reason: :invalid_scope } unless preference.is_a?(Hash) && owner_default?(preference, identity, agent_id)
+
+              unless preference.is_a?(Hash) && owner_default?(preference, identity, agent_id)
+                log.warn 'action=update_from_observation status=rejected reason=invalid_scope'
+                return { updated: false, reason: :invalid_scope }
+              end
 
               result = store_preference(owner_id: identity, agent_id: agent_id, runner: runner, evidence_id: evidence_id,
                                         domain: preference[:domain], value: preference[:value], source: preference[:source])

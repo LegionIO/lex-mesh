@@ -170,8 +170,8 @@ RSpec.describe 'Gossip runner methods' do
       Legion::Settings.with_overlay({ extensions: { mesh: { gossip: { peer_ttl: 0 } } } }) do
         expect(subject.publish_gossip[:peers_broadcast]).to eq(1)
       end
-      expect(subject.heartbeat(agent_id: 'peer')).to eq(error: :not_registered)
-      expect(subject.heartbeat(agent_id: 'local-node')).to eq(alive: true)
+      expect(subject.heartbeat(agent_id: 'peer')).to eq(success: false, error: :not_registered)
+      expect(subject.heartbeat(agent_id: 'local-node')).to eq(success: true, alive: true)
     end
 
     it 'returns success with peer count' do

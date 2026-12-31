@@ -125,7 +125,8 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::PreferenceProfile do
       private_payloads.each do |payload|
         expect(described_class.store_mesh_profile(agent_id: 'peer', source_agent_id: 'peer', profile: payload)).to include(stored: false)
         expect(described_class.public_fields(profile: payload)).to eq({})
-        expect(runner.handle_preference_response(correlation_id: 'pending', responding_agent_id: 'peer', profile: payload)).to eq(resolved: false)
+        expect(runner.handle_preference_response(correlation_id: 'pending', responding_agent_id: 'peer',
+                                                 profile: payload)).to eq(success: false, resolved: false)
       end
       expect(pending.pending?(correlation_id: 'pending')).to be(true)
       expect(described_class.cached_mesh_profile(agent_id: 'peer')).to be_nil

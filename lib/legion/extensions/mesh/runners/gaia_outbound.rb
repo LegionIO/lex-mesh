@@ -22,6 +22,7 @@ module Legion
                      outputs: { success: { type: :boolean }, reason: { type: :symbol } }
 
           def receive(payload:, delivery: nil, **)
+            log.debug { "action=gaia_outbound role=router delivery_present=#{!delivery.nil?}" }
             Legion::Extensions::Mesh::Helpers::GaiaRouter.receive(role: :router, delivery: delivery, payload: payload)
           end
         end

@@ -19,8 +19,8 @@ module Legion
                 type:         'mesh_departure',
                 agent_id:     @options[:agent_id],
                 capabilities: @options[:capabilities] || [],
-                departed_at:  Time.now.to_s
-              }
+                departed_at:  @options.fetch(:departed_at) { Time.now.to_s }
+              }.merge(@options.slice(:version, :transition_id, :node, :generation, :reason))
             end
 
             def type

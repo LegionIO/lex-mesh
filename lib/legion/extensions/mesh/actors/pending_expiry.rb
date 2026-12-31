@@ -17,6 +17,7 @@ module Legion
 
           def time(**)
             seconds = settings[:intervals][:pending_expiry]
+            log.debug { "action=schedule_pending_expiry interval_seconds=#{seconds}" }
             Legion::Extensions::Mesh::Helpers::Validation.validate_duration!(value: seconds, key: :pending_expiry)
             seconds
           end

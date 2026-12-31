@@ -17,6 +17,7 @@ module Legion
 
           def time(**)
             seconds = settings[:intervals][:heartbeat]
+            log.debug { "action=schedule_heartbeat interval_seconds=#{seconds}" }
             Legion::Extensions::Mesh::Helpers::Validation.validate_duration!(value: seconds, key: :heartbeat)
             seconds
           end

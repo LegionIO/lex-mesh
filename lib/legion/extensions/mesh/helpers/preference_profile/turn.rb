@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'digest/sha2'
+require 'legion/logging/helper'
 
 module Legion
   module Extensions
@@ -16,12 +17,22 @@ module Legion
             SETTING_FIELDS = %i[domain value source confidence scope task operation id fact_id evidence_ids evidence_digest
                                 identity owner_id principal_id agent_id content role source_type].freeze
 
+            include Legion::Logging::Helper
             extend self
 
             def resolve(seeds:, entries:, recall:, owner_id: nil, **)
+              started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
               batches = [seeds, entries, recall]
-              return { preferences: {}, recall: [] } unless batches.all? { |batch| batch.is_a?(Array) && batch.size <= MAX_ROWS }
-              return { preferences: {}, recall: [] } unless same_owner?(batches.flatten(1), owner_id)
+              unless batches.all? { |batch| batch.is_a?(Array) && batch.size <= MAX_ROWS }
+                log.warn 'action=turn_preferences status=rejected reason=invalid_batch'
+                return { preferences: {}, recall: [] }
+              end
+
+              log.debug { "action=turn_preferences seeds=#{seeds.size} entries=#{entries.size} recall=#{recall.size}" }
+              unless same_owner?(batches.flatten(1), owner_id)
+                log.warn 'action=turn_preferences status=rejected reason=scope_mismatch'
+                return { preferences: {}, recall: [] }
+              end
 
               previous = seeds.filter_map { |row| typed(row, seed: true) }
               current = entries.filter_map { |row| typed(row, seed: false) }
@@ -33,6 +44,8 @@ module Legion
               remaining = join_evidence(recall, records, selected, winners)
               winners.delete_if { |_domain, row| row[:operation] == 'revoke' }
               winners.each_value { |row| row.delete(:evidence_digest) }
+              elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+              log.info "action=turn_preferences selected=#{winners.size} remaining=#{remaining.size} elapsed_ms=#{elapsed_ms}"
               { preferences: winners, recall: remaining }
             end
 
