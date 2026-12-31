@@ -311,8 +311,11 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::GaiaRouter do
 
   it 'declares and binds the live exclusive queue on the same dedicated channel as the worker consumer' do
     dead_letters = double('DLX channel', exchange_declare_without_recording_topology: true, queue_declare_without_recording_topology: true,
-                                          queue_bind: true, open?: true, close: true)
-    connection = double('receiving connection', open?: true, create_channel: dead_letters)
+                                          queue_bind: true, queue_bind_without_recording_topology: true, open?: true, close: true)
+    connection = double('receiving connection', open?: true, create_channel: dead_letters, topology_registry: Bunny::TopologyRegistry.new)
+    owner = double('declaration owner', connection: connection, queues: {}, exchanges: {})
+    connection.instance_variable_set(:@legion_binding_channel, owner)
+    allow(dead_letters).to receive(:connection).and_return(connection)
     channel = double('receiving channel', connection: connection, open?: true, active: true, register_queue: true, deregister_queue: true,
                                          record_queue: true, register_exchange: true, record_exchange: true, prefetch: true, basic_cancel: true,
                                          exchange_declare: true, close: true)

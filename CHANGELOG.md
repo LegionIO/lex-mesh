@@ -8,6 +8,7 @@
 - Retain hosted preference callbacks until the last attached pooled listener cancels. Cancelling one worker no longer retires another worker's pending requests.
 - Declare ordinary Mesh runner operations through the host's native definition DSL while retaining standalone loading and existing inputs and result fields. Add explicit `success` outcomes to membership, routing and preference response results.
 - Report disconnected and rejected gossip publications as unsuccessful while retaining the selected peer count and round.
+- Keep broker queue fixtures compatible with the recorded dead-letter topology used by released Transport 1.4.35.
 
 ## [0.4.13] - 2026-12-23
 
