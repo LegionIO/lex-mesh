@@ -54,7 +54,7 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry, '#goal_departure' do
     expect(sent).to be_empty
     at_second(seconds: 13)
     2.times { client.publish_gossip }
-    expect(client.unregister(agent_id: 'reviewer')).to eq(error: :not_found)
+    expect(client.unregister(agent_id: 'reviewer')).to eq(success: false, error: :not_found)
     expect(sent.size).to eq(1)
     expect(sent.first).to include(type: 'mesh_departure', version: 1, node: 'peer', agent_id: 'reviewer', generation: 8,
                                   reason: 'expired', capabilities: %w[comparison other], departed_at: a_kind_of(String))
@@ -104,7 +104,7 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry, '#goal_departure' do
   it 'preserves the registration timestamp over relays and identifies a lifetime consistently at each observer' do
     at_second(seconds: 0.25)
     expect(announce(registered_at: (start + 0.125).iso8601(9))).to eq(1)
-    expect(client.heartbeat(agent_id: 'reviewer')).to eq(error: :not_registered)
+    expect(client.heartbeat(agent_id: 'reviewer')).to eq(success: false, error: :not_registered)
     snapshot = nil
     allow(client).to receive(:publish_gossip_message) { |peers| snapshot = peers.fetch(0) }
     client.publish_gossip

@@ -12,6 +12,83 @@ module Legion
           extend self
           include Legion::Logging::Helper
 
+          # Standalone clients have no host DSL; discovery supplies it when hosted.
+          if Legion::Extensions.const_defined?(:Definitions, false)
+            extend Legion::Extensions::Definitions
+
+            definition :delegate,
+                       desc:    'Record a bounded delegation and attempt its audit event.',
+                       inputs:  {
+                         from:                 { type: :string, required: true },
+                         to:                   { type: :string, required: true },
+                         task_context:         { type: :object, required: true },
+                         consent_level:        { type: :symbol, required: false },
+                         parent_delegation_id: { type: :string, required: false }
+                       },
+                       outputs: {
+                         success:       { type: :boolean },
+                         delegation_id: { type: :string },
+                         depth:         { type: :integer },
+                         error:         { type: :symbol }
+                       }
+
+            definition :complete_delegation,
+                       desc:    'Complete an active local delegation.',
+                       inputs:  {
+                         delegation_id: { type: :string, required: true }
+                       },
+                       outputs: {
+                         success:       { type: :boolean },
+                         delegation_id: { type: :string },
+                         reason:        { type: :symbol }
+                       }
+
+            definition :revoke_delegation,
+                       desc:    'Revoke an active local delegation.',
+                       inputs:  {
+                         delegation_id: { type: :string, required: true }
+                       },
+                       outputs: {
+                         success:       { type: :boolean },
+                         delegation_id: { type: :string },
+                         reason:        { type: :symbol }
+                       }
+
+            definition :delegation_chain,
+                       desc:    'Read the retained delegation ancestry.',
+                       inputs:  {
+                         delegation_id: { type: :string, required: true }
+                       },
+                       outputs: {
+                         success: { type: :boolean },
+                         chain:   { type: :array },
+                         depth:   { type: :integer }
+                       }
+
+            definition :agent_delegations,
+                       desc:    'Read an agent delegation list with an optional status filter.',
+                       inputs:  {
+                         agent_id: { type: :string, required: true },
+                         status:   { type: :symbol, required: false }
+                       },
+                       outputs: {
+                         success:     { type: :boolean },
+                         delegations: { type: :array },
+                         count:       { type: :integer }
+                       }
+
+            definition :delegation_stats,
+                       desc:    'Report retained delegation counts.',
+                       inputs:  {},
+                       outputs: {
+                         success:   { type: :boolean },
+                         total:     { type: :integer },
+                         active:    { type: :integer },
+                         avg_depth: { type: :number },
+                         max_depth: { type: :integer }
+                       }
+          end
+
           def delegate(from:, to:, task_context:, consent_level: :execute, parent_delegation_id: nil, **)
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
             log.debug { "action=delegate from=#{from} to=#{to} consent=#{consent_level} parent=#{!parent_delegation_id.nil?}" }

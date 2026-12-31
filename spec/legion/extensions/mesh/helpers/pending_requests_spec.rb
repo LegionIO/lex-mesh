@@ -23,10 +23,14 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::PendingRequests do
       expect(original.resolve(correlation_id: 'old', result: {})).to be(true)
 
       described_class.detach!(listener: replacement)
+      expect(original).to be_active
+      expect(original.pending?(correlation_id: 'new')).to be(true)
+      described_class.detach!(listener: first)
       expect(original).not_to be_active
       expect(original.resolve(correlation_id: 'new', result: {})).to be(false)
     ensure
       described_class.detach!(listener: replacement)
+      described_class.detach!(listener: first)
     end
   end
 

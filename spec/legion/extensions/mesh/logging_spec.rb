@@ -48,7 +48,9 @@ RSpec.describe 'Mesh operation logs' do
     publisher = double('gossip message')
     allow(Legion::Extensions::Mesh::Transport::Messages::Gossip).to receive(:new).and_return(publisher)
     allow(publisher).to receive(:publish).and_return({ status: :failed, accepted: false }, nil)
-    3.times { client.publish_gossip }
+    expect(client.publish_gossip).to include(success: false, reason: :no_transport)
+    expect(client.publish_gossip).to include(success: false, reason: :publish_failed)
+    expect(client.publish_gossip).to include(success: true)
     expect(events).to include(
       [:debug, a_string_including('action=schedule_silence_watchdog interval_seconds=')],
       [:debug, a_string_matching(/action=publish_gossip round=1 .*reason=no_transport/)],
@@ -62,8 +64,8 @@ RSpec.describe 'Mesh operation logs' do
     allow(client).to receive(:publish_preference_query).and_return(accepted: true, status: :accepted)
     pending = client.query_preferences(target_agent_id: 'worker', callback: ->(_) {})
     response = { responding_agent_id: 'worker', correlation_id: pending.fetch(:correlation_id) }
-    expect(client.handle_preference_response(**response, profile: { unexpected: true })).to eq(resolved: false)
-    expect(client.handle_preference_response(**response, profile: {})).to eq(resolved: true)
+    expect(client.handle_preference_response(**response, profile: { unexpected: true })).to eq(success: false, resolved: false)
+    expect(client.handle_preference_response(**response, profile: {})).to eq(success: true, resolved: true)
     expect(events).to include(
       [:info, a_string_matching(/action=query_preferences source=pending .*elapsed_ms=\d/)],
       [:warn, a_string_including('action=handle_preference_response status=rejected reason=invalid_profile')],

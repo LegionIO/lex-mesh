@@ -31,8 +31,8 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry, '#goal_capability' d
     expect(registry.goal_capability(**request)).to eq(available: false)
     expect(announce).to include(merged: 1)
     expect(registry.goal_capability(**request)).to eq(available: true, generation: 1)
-    expect(Object.new.extend(runner).find_agents(capability: 'comparison')).to eq(agents: ['provider'], count: 1)
-    expect(Legion::Extensions::Mesh::Client.new.find_agents(capability: :comparison)).to eq(agents: [], count: 0)
+    expect(Object.new.extend(runner).find_agents(capability: 'comparison')).to eq(success: true, agents: ['provider'], count: 1)
+    expect(Legion::Extensions::Mesh::Client.new.find_agents(capability: :comparison)).to eq(success: true, agents: [], count: 0)
     expect(registry.goal_capability(**request, requester: 'other')).to eq(available: false)
     expect(registry.goal_capability(**request, capability: 'draft')).to eq(available: false)
     expect(registry.messages).to be_empty
@@ -66,9 +66,9 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry, '#goal_capability' d
     expect(announce(generation: 4, capabilities: %w[draft draft])).to include(merged: 1)
     expect(registry.goal_capability(**request)).to eq(available: false)
     expect(registry.find_by_capability(:comparison)).to be_empty
-    expect(runner.find_agents(capability: :draft)).to eq(agents: ['provider'], count: 1)
+    expect(runner.find_agents(capability: :draft)).to eq(success: true, agents: ['provider'], count: 1)
     expect(announce(generation: 5)).to include(merged: 1)
-    expect(runner.find_agents(capability: :draft)).to eq(agents: [], count: 0)
+    expect(runner.find_agents(capability: :draft)).to eq(success: true, agents: [], count: 0)
     expect(registry.goal_capability(**request)).to eq(available: true, generation: 5)
   end
 
@@ -89,7 +89,7 @@ RSpec.describe Legion::Extensions::Mesh::Helpers::Registry, '#goal_capability' d
     expect(runner.dispatch_gossip_message(type: 'mesh_gossip', sender: 'remote', peers: [replacement])).to include(merged: 1)
     expect(registry.online_agents).to include(hash_including(agent_id: 'provider', generation: 2, capabilities: []))
     expect(registry.peer_table.get('provider')).to include(generation: 2, capabilities: [])
-    expect(runner.find_agents(capability: :comparison)).to eq(agents: [], count: 0)
+    expect(runner.find_agents(capability: :comparison)).to eq(success: true, agents: [], count: 0)
     expect(registry.goal_capability(**request)).to eq(available: false)
     expect(announce).to include(merged: 0)
     expect(registry.goal_capability(**request)).to eq(available: false)

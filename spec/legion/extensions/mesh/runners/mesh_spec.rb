@@ -80,7 +80,7 @@ RSpec.describe Legion::Extensions::Mesh::Runners::Mesh do
 
   describe 'live recipient selection' do
     let(:start) { Time.utc(2026, 1, 1) }
-    let(:rejected) { { sent: false, delivered_to: [], count: 0, error: :no_live_recipient } }
+    let(:rejected) { { success: false, sent: false, delivered_to: [], count: 0, error: :no_live_recipient } }
 
     before { allow(Time).to receive(:now).and_return(start) }
 
@@ -96,11 +96,11 @@ RSpec.describe Legion::Extensions::Mesh::Runners::Mesh do
       client.register(agent_id: 'second', capabilities: [:review])
       allow(Time).to receive(:now).and_return(start + 31)
       client.heartbeat(agent_id: 'second')
-      expect(client.find_agents(capability: nil)).to eq(agents: [], count: 0)
-      expect(client.find_agents(list: 'true')).to eq(agents: [], count: 0)
-      expect(client.find_agents(list: true)).to eq(agents: ['second'], count: 1)
-      expect(client.find_agents(capability: :unknown, list: true)).to eq(agents: [], count: 0)
-      expect(client.find_agents(capability: :review)).to eq(agents: ['second'], count: 1)
+      expect(client.find_agents(capability: nil)).to eq(success: true, agents: [], count: 0)
+      expect(client.find_agents(list: 'true')).to eq(success: true, agents: [], count: 0)
+      expect(client.find_agents(list: true)).to eq(success: true, agents: ['second'], count: 1)
+      expect(client.find_agents(capability: :unknown, list: true)).to eq(success: true, agents: [], count: 0)
+      expect(client.find_agents(capability: :review)).to eq(success: true, agents: ['second'], count: 1)
       expect(client.send_message(from: 'requester', to: 'first')).to eq(rejected)
       expect(client.send_message(from: 'requester', pattern: :broadcast)).to include(delivered_to: ['second'], count: 1)
       expect(client.send_message(from: 'requester', capability: :review, pattern: :multicast)).to include(delivered_to: ['second'], count: 1)

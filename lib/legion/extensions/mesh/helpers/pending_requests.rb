@@ -10,7 +10,7 @@ module Legion
         class PendingRequests
           include Legion::Settings::Helper
 
-          Owner = ::Data.define(:client_name, :listener, :requests)
+          Owner = ::Data.define(:client_name, :listeners, :requests)
           @host = Concurrent::AtomicReference.new
           private_constant :Owner
 
@@ -23,9 +23,9 @@ module Legion
               owner = @host.update do |current| # rubocop:disable ThreadSafety/ClassInstanceVariable
                 previous = current
                 if current.nil? || current.client_name != name
-                  Owner.new(name.dup.freeze, listener, new)
-                elsif listener && !current.listener.equal?(listener)
-                  current.with(listener: listener)
+                  Owner.new(name.dup.freeze, [listener].compact.freeze, new)
+                elsif listener && !current.listeners.include?(listener)
+                  current.with(listeners: (current.listeners + [listener]).freeze)
                 else
                   current
                 end
@@ -36,10 +36,15 @@ module Legion
             end
 
             def detach!(listener:, **)
-              current = @host.get # rubocop:disable ThreadSafety/ClassInstanceVariable
-              return unless listener && current && current.listener.equal?(listener)
+              previous = nil
+              owner = @host.update do |current| # rubocop:disable ThreadSafety/ClassInstanceVariable
+                previous = current
+                next current unless listener && current && current.listeners.include?(listener)
 
-              current.requests.retire! if @host.compare_and_set(current, nil) # rubocop:disable ThreadSafety/ClassInstanceVariable
+                remaining = current.listeners.reject { |token| token.equal?(listener) }
+                current.with(listeners: remaining.freeze) unless remaining.empty?
+              end
+              previous.requests.retire! if previous && owner.nil?
             end
           end
 

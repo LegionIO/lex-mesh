@@ -28,6 +28,13 @@ gem 'lex-mesh'
 
 ## Usage
 
+Hosted runners declare their operations through LegionIO's native definition DSL.
+Runner results include `success:` alongside their existing fields. Standalone clients
+retain the same keyword inputs and do not require the host to load the DSL.
+`publish_gossip` returns `success: false` with `:no_transport` or `:publish_failed`
+when submission is unavailable or rejected. Its existing `peers_broadcast` field
+counts peers selected for the attempt; it does not confirm receipt.
+
 ### Registering Agents
 
 ```ruby
@@ -38,7 +45,7 @@ Legion::Extensions::Mesh::Runners::Mesh.register(
   capabilities: [:code_review, :test_generation],
   endpoint: "http://agent-42.internal:9000"
 )
-# => { registered: true, agent_id: "agent-42" }
+# => { success: true, registered: true, agent_id: "agent-42" }
 ```
 
 ### Heartbeats
@@ -59,7 +66,7 @@ node, or an unexplained newer generation still raises a conflict.
 ```ruby
 # Keep agent marked as online
 Legion::Extensions::Mesh::Runners::Mesh.heartbeat(agent_id: "agent-42")
-# => { alive: true }
+# => { success: true, alive: true }
 ```
 
 ### Capability checks during goal selection
@@ -114,7 +121,7 @@ The result can prompt an alternative check and grants no credit.
 Pass `hops:` when forwarding a message. Mesh rejects messages at or above
 `routing.max_hops` with `sent: false` and `error: :max_hops_exceeded`.
 All patterns exclude offline and expired recipients. When none remain, the result is
-`{ sent: false, error: :no_live_recipient, delivered_to: [], count: 0 }`.
+`{ success: false, sent: false, error: :no_live_recipient, delivered_to: [], count: 0 }`.
 Rejected messages never enter the local history.
 
 The registry records local routing decisions. A positive `sent` means that the registry
@@ -136,7 +143,7 @@ Legion::Extensions::Mesh::Runners::Mesh.send_message(
   pattern: :unicast,
   payload: { task: "review PR #123" }
 )
-# => { sent: true, delivered_to: ["agent-42"], count: 1 }
+# => { success: true, sent: true, delivered_to: ["agent-42"], count: 1 }
 
 # Multicast to all agents with a capability
 Legion::Extensions::Mesh::Runners::Mesh.send_message(
@@ -159,7 +166,7 @@ Legion::Extensions::Mesh::Runners::Mesh.send_message(
 ```ruby
 # Find all agents with a capability
 Legion::Extensions::Mesh::Runners::Mesh.find_agents(capability: :code_review)
-# => { agents: ["agent-42", "agent-7"], count: 2 }
+# => { success: true, agents: ["agent-42", "agent-7"], count: 2 }
 
 # List live agents explicitly. A nil capability alone matches nobody.
 Legion::Extensions::Mesh::Runners::Mesh.find_agents(list: true)
@@ -169,14 +176,14 @@ Legion::Extensions::Mesh::Helpers::Registry.instance.live_capabilities
 
 # Mesh status
 Legion::Extensions::Mesh::Runners::Mesh.mesh_status
-# => { total: 5, online: 4, message_count: 23 }
+# => { success: true, total: 5, online: 4, message_count: 23 }
 ```
 
 ### Unregistering
 
 ```ruby
 Legion::Extensions::Mesh::Runners::Mesh.unregister(agent_id: "agent-42")
-# => { unregistered: true }
+# => { success: true, unregistered: true }
 ```
 
 Mesh marks a silent peer offline. It publishes `mesh.departure` on
@@ -215,10 +222,10 @@ returns public defaults and publishes nothing. A rejected publication also
 returns defaults and releases the pending callback. An accepted request still
 needs a matching peer reply before its deadline. Hosted senders, the listener
 and the expiry job share pending callbacks for the configured node. The first
-listener keeps registrations made during startup. Changing the node or
-replacing or stopping the listener retires its callbacks. The replacement
-accepts new requests while the old listener clears its callbacks. A late
-cancellation from the old listener leaves the replacement intact. Callbacks
+listener keeps registrations made during startup. Pooled listeners for the same
+node retain the same callbacks. Changing the node or cancelling its last attached
+listener retires them. Cancelling one worker leaves other attached workers and
+their pending requests intact. Callbacks
 stay in memory and run once after the matching profile is cached. Each standalone
 `Legion::Extensions::Mesh::Client` owns its own pending requests, so direct
 callers must dispatch the reply to the same client.

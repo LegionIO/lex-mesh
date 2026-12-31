@@ -10,8 +10,8 @@ RSpec.describe Legion::Extensions::Mesh::Actor::Heartbeat do
     runner = Legion::Extensions::Mesh::Client.new
     config = { extensions: { mesh: { client_name: 'local', capabilities: %w[search search] } } }
     Legion::Settings.with_overlay(config) do
-      2.times { expect(runner.public_send(actor.runner_function, **actor.args)).to eq(alive: true) }
-      expect(runner.find_agents(capability: :search)).to eq(agents: ['local'], count: 1)
+      2.times { expect(runner.public_send(actor.runner_function, **actor.args)).to eq(success: true, alive: true) }
+      expect(runner.find_agents(capability: :search)).to eq(success: true, agents: ['local'], count: 1)
       expect(runner.send_message(from: 'peer', to: 'local')[:delivered_to]).to eq(['local'])
       expect(runner).to receive(:publish_gossip_message).with(
         [hash_including(agent_id: 'local', node: 'local', generation: 2, status: :online, capabilities: [:search])]
@@ -23,9 +23,9 @@ RSpec.describe Legion::Extensions::Mesh::Actor::Heartbeat do
   it 'does not enroll unknown peer IDs or a blank client name' do
     runner = Legion::Extensions::Mesh::Client.new
     Legion::Settings.with_overlay({ extensions: { mesh: { client_name: '' } } }) do
-      expect(runner.public_send(actor.runner_function, **actor.args)).to eq(error: :not_registered)
+      expect(runner.public_send(actor.runner_function, **actor.args)).to eq(success: false, error: :not_registered)
     end
-    expect(runner.heartbeat(agent_id: 'unknown-peer')).to eq(error: :not_registered)
+    expect(runner.heartbeat(agent_id: 'unknown-peer')).to eq(success: false, error: :not_registered)
     expect(runner.mesh_status[:total]).to eq(0)
   end
 
@@ -34,7 +34,7 @@ RSpec.describe Legion::Extensions::Mesh::Actor::Heartbeat do
     id = actor.args.fetch(:agent_id)
     runner.register(agent_id: id, capabilities: [:review], endpoint: 'local-endpoint')
     registered = runner.send(:mesh_registry).agents.fetch(id)
-    expect(runner.public_send(actor.runner_function, **actor.args)).to eq(alive: true)
+    expect(runner.public_send(actor.runner_function, **actor.args)).to eq(success: true, alive: true)
     expect(runner.send(:mesh_registry).agents.fetch(id)).to equal(registered)
     expect(registered).to include(capabilities: [:review], endpoint: 'local-endpoint', generation: 2)
     expect(Legion::Extensions::Mesh::Client.new.mesh_status[:total]).to eq(0)
@@ -45,7 +45,7 @@ RSpec.describe Legion::Extensions::Mesh::Actor::Heartbeat do
     id = actor.args.fetch(:agent_id)
     peer = { agent_id: id, node: 'other-node', generation: 99, capabilities: [:foreign] }
     expect(runner.merge_gossip(incoming_peers: [peer], sender: 'other-node')).to include(merged: 0, conflicts: 1)
-    expect(runner.public_send(actor.runner_function, **actor.args)).to eq(alive: true)
+    expect(runner.public_send(actor.runner_function, **actor.args)).to eq(success: true, alive: true)
     expect(runner.find_agents(capability: :foreign)[:count]).to eq(0)
   end
 

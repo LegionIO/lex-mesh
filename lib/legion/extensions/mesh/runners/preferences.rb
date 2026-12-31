@@ -18,6 +18,75 @@ module Legion
           include Legion::Transport::Helper
           extend self
 
+          # Standalone clients have no host DSL; discovery supplies it when hosted.
+          if Legion::Extensions.const_defined?(:Definitions, false)
+            extend Legion::Extensions::Definitions
+
+            definition :query_preferences,
+                       desc:    'Query a peer asynchronously and return immediate defaults.',
+                       inputs:  {
+                         target_agent_id: { type: :string, required: true },
+                         domains:         { type: :array, required: false },
+                         callback:        { type: :object, required: false },
+                         ttl:             { type: :number, required: false }
+                       },
+                       outputs: {
+                         success:        { type: :boolean },
+                         source:         { type: :symbol },
+                         profile:        { type: :hash },
+                         correlation_id: { type: :string },
+                         error:          { type: :symbol }
+                       }
+
+            definition :handle_preference_query,
+                       desc:    'Return the public default profile for an eligible peer.',
+                       inputs:  {
+                         requesting_agent_id: { type: :string, required: false }
+                       },
+                       outputs: {
+                         success:             { type: :boolean },
+                         profile:             { type: :hash },
+                         responding_agent_id: { type: :string },
+                         reason:              { type: :symbol },
+                         error:               { type: :symbol }
+                       }
+
+            definition :handle_preference_response,
+                       desc:    'Resolve a pending response from its expected peer once.',
+                       inputs:  {
+                         correlation_id:      { type: :string, required: true },
+                         profile:             { type: :hash, required: true },
+                         responding_agent_id: { type: :string, required: false }
+                       },
+                       outputs: {
+                         success:  { type: :boolean },
+                         resolved: { type: :boolean }
+                       }
+
+            definition :expire_pending_requests,
+                       desc:    'Discard expired preference callbacks.',
+                       inputs:  {},
+                       outputs: {
+                         success:         { type: :boolean },
+                         expired:         { type: :integer },
+                         correlation_ids: { type: :array }
+                       }
+
+            definition :dispatch_preference_message,
+                       desc:    'Dispatch the existing preference exchange envelope.',
+                       inputs:  {
+                         type: { type: :string, required: false }
+                       },
+                       outputs: {
+                         success:             { type: :boolean },
+                         profile:             { type: :hash },
+                         responding_agent_id: { type: :string },
+                         reason:              { type: :symbol },
+                         error:               { type: :string },
+                         resolved:            { type: :boolean }
+                       }
+          end
+
           def query_preferences(target_agent_id:, domains: nil, callback: nil, ttl: nil, **)
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
             log.debug { "action=query_preferences target=#{target_agent_id} domains=#{domains.is_a?(Array) ? domains.size : 0} ttl=#{ttl}" }
@@ -95,7 +164,7 @@ module Legion
             log.debug { "action=handle_preference_response responder=#{responding_agent_id} correlation_id=#{correlation_id}" }
             unless Legion::Extensions::Mesh::Helpers::PreferenceProfile.peer_profile?(profile: profile)
               log.warn 'action=handle_preference_response status=rejected reason=invalid_profile'
-              return { resolved: false }
+              return { success: false, resolved: false }
             end
 
             public_profile = Legion::Extensions::Mesh::Helpers::PreferenceProfile.public_fields(profile: profile)
@@ -111,7 +180,7 @@ module Legion
 
             elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
             log.info "action=handle_preference_response resolved=#{resolved} elapsed_ms=#{elapsed_ms}"
-            { resolved: resolved }
+            { success: resolved, resolved: resolved }
           end
 
           def expire_pending_requests(**)
@@ -120,7 +189,7 @@ module Legion
             elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
             log.debug { "action=expire_pending_requests expired=#{expired.size} elapsed_ms=#{elapsed_ms}" }
             log.info "action=expire_pending_requests expired=#{expired.size} elapsed_ms=#{elapsed_ms}" unless expired.empty?
-            { expired: expired.size, correlation_ids: expired }
+            { success: true, expired: expired.size, correlation_ids: expired }
           end
 
           def dispatch_preference_message(type: nil, **msg)

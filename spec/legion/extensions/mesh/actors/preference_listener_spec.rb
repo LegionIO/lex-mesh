@@ -72,16 +72,16 @@ RSpec.describe Legion::Extensions::Mesh::Actor::PreferenceListener do
     it 'preserves startup registrations and ignores late cancellation' do
       startup = issue(label: :startup)
       first = listener
-      expect(runner.handle_preference_response(**startup)).to eq(resolved: true)
+      expect(runner.handle_preference_response(**startup)).to eq(success: true, resolved: true)
       old = issue(label: :old)
       replacement = listener
       current = issue(label: :current)
       first.cancel
-      expect(runner.handle_preference_response(**old)).to eq(resolved: true)
-      expect(runner.handle_preference_response(**current)).to eq(resolved: true)
+      expect(runner.handle_preference_response(**old)).to eq(success: true, resolved: true)
+      expect(runner.handle_preference_response(**current)).to eq(success: true, resolved: true)
       retired = issue(label: :retired)
       replacement.cancel
-      expect(runner.handle_preference_response(**retired)).to eq(resolved: false)
+      expect(runner.handle_preference_response(**retired)).to eq(success: false, resolved: false)
       expect(received).to eq(%i[startup old current])
     end
 
@@ -92,8 +92,9 @@ RSpec.describe Legion::Extensions::Mesh::Actor::PreferenceListener do
         pending = issue(label: :pooled)
         listeners << listener
         listeners << listener
+        listeners.pop.cancel
 
-        expect(runner.handle_preference_response(**pending)).to eq(resolved: true)
+        expect(runner.handle_preference_response(**pending)).to eq(success: true, resolved: true)
         expect(received).to eq([:pooled])
       ensure
         listeners.reverse_each(&:cancel)
@@ -103,9 +104,9 @@ RSpec.describe Legion::Extensions::Mesh::Actor::PreferenceListener do
     it 'does not restore old registrations after the node changes and returns' do
       old = issue(label: :old)
       Legion::Settings.with_overlay({ extensions: { mesh: { client_name: 'other-node' } } }) do
-        expect(runner.handle_preference_response(**old)).to eq(resolved: false)
+        expect(runner.handle_preference_response(**old)).to eq(success: false, resolved: false)
       end
-      expect(runner.handle_preference_response(**old)).to eq(resolved: false)
+      expect(runner.handle_preference_response(**old)).to eq(success: false, resolved: false)
       expect(received).to be_empty
     end
 

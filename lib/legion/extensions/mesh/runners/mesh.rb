@@ -19,13 +19,140 @@ module Legion
           include Legion::Settings::Helper
           include Legion::Transport::Helper
 
+          # Standalone clients have no host DSL; discovery supplies it when hosted.
+          if Legion::Extensions.const_defined?(:Definitions, false)
+            extend Legion::Extensions::Definitions
+
+            definition :register,
+                       desc:    'Register local agent capabilities.',
+                       inputs:  {
+                         agent_id:     { type: :string, required: true },
+                         capabilities: { type: :array, required: false },
+                         endpoint:     { type: :string, required: false }
+                       },
+                       outputs: {
+                         success:    { type: :boolean },
+                         registered: { type: :boolean },
+                         agent_id:   { type: :string }
+                       }
+
+            definition :unregister,
+                       desc:    'Remove an agent and attempt its departure notice.',
+                       inputs:  {
+                         agent_id: { type: :string, required: true }
+                       },
+                       outputs: {
+                         success:      { type: :boolean },
+                         unregistered: { type: :boolean },
+                         error:        { type: :symbol }
+                       }
+
+            definition :heartbeat,
+                       desc:    'Refresh a local registration heartbeat.',
+                       inputs:  {
+                         agent_id: { type: :string, required: true }
+                       },
+                       outputs: {
+                         success: { type: :boolean },
+                         alive:   { type: :boolean },
+                         error:   { type: :symbol }
+                       }
+
+            definition :send_message,
+                       desc:    'Select live local recipients; selection does not establish remote delivery.',
+                       inputs:  {
+                         from:       { type: :string, required: true },
+                         to:         { type: :string, required: false },
+                         capability: { type: :string, required: false },
+                         pattern:    { type: :symbol, required: false },
+                         payload:    { type: :hash, required: false },
+                         hops:       { type: :integer, required: false }
+                       },
+                       outputs: {
+                         success:      { type: :boolean },
+                         sent:         { type: :boolean },
+                         delivered_to: { type: :array },
+                         count:        { type: :integer },
+                         error:        { type: :symbol }
+                       }
+
+            definition :find_agents,
+                       desc:    'Find live capability providers or an explicit membership list.',
+                       inputs:  {
+                         capability: { type: :string, required: false },
+                         list:       { type: :boolean, required: false }
+                       },
+                       outputs: {
+                         success: { type: :boolean },
+                         agents:  { type: :array },
+                         count:   { type: :integer }
+                       }
+
+            definition :mesh_status,
+                       desc:    'Report local membership and retained route counts.',
+                       inputs:  {},
+                       outputs: {
+                         success:       { type: :boolean },
+                         total:         { type: :integer },
+                         online:        { type: :integer },
+                         message_count: { type: :integer }
+                       }
+
+            definition :expire_silent_agents,
+                       desc:    'Mark registrations offline after their heartbeat timeout.',
+                       inputs:  {},
+                       outputs: {
+                         success: { type: :boolean },
+                         expired: { type: :array },
+                         count:   { type: :integer }
+                       }
+
+            definition :publish_gossip,
+                       desc:    'Attempt to publish the bounded local membership snapshot.',
+                       inputs:  {},
+                       outputs: {
+                         success:         { type: :boolean },
+                         peers_broadcast: { type: :integer },
+                         gossip_round:    { type: :integer },
+                         reason:          { type: :symbol }
+                       }
+
+            definition :merge_gossip,
+                       desc:    'Merge peer advertisements while preserving local ownership.',
+                       inputs:  {
+                         incoming_peers: { type: :array, required: true },
+                         sender:         { type: :string, required: false }
+                       },
+                       outputs: {
+                         success:     { type: :boolean },
+                         merged:      { type: :integer },
+                         total_peers: { type: :integer },
+                         conflicts:   { type: :integer }
+                       }
+
+            definition :dispatch_gossip_message,
+                       desc:    'Dispatch a peer gossip envelope.',
+                       inputs:  {
+                         type:   { type: :string, required: false },
+                         sender: { type: :string, required: false },
+                         peers:  { type: :array, required: false }
+                       },
+                       outputs: {
+                         success:     { type: :boolean },
+                         merged:      { type: :integer },
+                         total_peers: { type: :integer },
+                         conflicts:   { type: :integer },
+                         error:       { type: :string }
+                       }
+          end
+
           def register(agent_id:, capabilities: [], endpoint: nil, **)
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
             log.debug { "action=register agent=#{agent_id} capabilities=#{capabilities.size} endpoint_present=#{!endpoint.nil?}" }
             mesh_registry.register_agent(agent_id, capabilities: capabilities, endpoint: endpoint)
             elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
             log.info "[mesh] registered: agent=#{agent_id} capabilities=#{capabilities.join(',')} elapsed_ms=#{elapsed_ms}"
-            { registered: true, agent_id: agent_id }
+            { success: true, registered: true, agent_id: agent_id }
           end
 
           def unregister(agent_id:, **)
@@ -35,10 +162,10 @@ module Legion
             if result
               elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
               log.info "[mesh] unregistered: agent=#{agent_id} elapsed_ms=#{elapsed_ms}"
-              { unregistered: true }
+              { success: true, unregistered: true }
             else
               log.debug "[mesh] unregister failed: agent=#{agent_id} not found"
-              { error: :not_found }
+              { success: false, error: :not_found }
             end
           end
 
@@ -47,7 +174,7 @@ module Legion
             result = mesh_registry.heartbeat(agent_id)
             elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
             log.debug "[mesh] heartbeat: agent=#{agent_id} alive=#{!result.nil?} elapsed_ms=#{elapsed_ms}"
-            result ? { alive: true } : { error: :not_registered }
+            result ? { success: true, alive: true } : { success: false, error: :not_registered }
           end
 
           def send_message(from:, to: nil, capability: nil, pattern: :unicast, payload: {}, hops: 0, **)
@@ -55,7 +182,7 @@ module Legion
             log.debug { "action=send_message from=#{from} to=#{to} pattern=#{pattern} capability=#{capability} hops=#{hops}" }
             unless Legion::Extensions::Mesh::Helpers::Topology.valid_pattern?(pattern)
               log.warn "action=send_message status=rejected reason=invalid_pattern pattern=#{pattern}"
-              return { error: :invalid_pattern }
+              return { success: false, error: :invalid_pattern }
             end
 
             msg = mesh_registry.route_message(from: from, to: to, capability: capability,
@@ -63,13 +190,13 @@ module Legion
             elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
             if msg[:rejected]
               log.warn "action=send_message status=rejected reason=#{msg[:rejected]} elapsed_ms=#{elapsed_ms}"
-              return { sent: false, error: msg[:rejected], delivered_to: [], count: 0 }
+              return { success: false, sent: false, error: msg[:rejected], delivered_to: [], count: 0 }
             end
 
             count = msg[:delivered_to].size
             log.debug "[mesh] message: from=#{from} pattern=#{pattern} delivered=#{count} to=#{msg[:delivered_to].join(',')}"
             log.info "action=send_message status=routed pattern=#{pattern} recipients=#{count} elapsed_ms=#{elapsed_ms}"
-            { sent: true, delivered_to: msg[:delivered_to], count: count }
+            { success: true, sent: true, delivered_to: msg[:delivered_to], count: count }
           end
 
           def find_agents(capability: nil, list: false, **)
@@ -82,7 +209,7 @@ module Legion
                      end
             elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
             log.debug "[mesh] find: capability=#{capability} found=#{agents.size} elapsed_ms=#{elapsed_ms}"
-            { agents: agents.map { |a| a[:agent_id] }, count: agents.size }
+            { success: true, agents: agents.map { |a| a[:agent_id] }, count: agents.size }
           end
 
           def mesh_status(**)
@@ -90,7 +217,7 @@ module Legion
             total = mesh_registry.count
             msgs = mesh_registry.messages.size
             log.debug "[mesh] status: total=#{total} online=#{online.size} messages=#{msgs}"
-            { total: total, online: online.size, message_count: msgs }
+            { success: true, total: total, online: online.size, message_count: msgs }
           end
 
           def expire_silent_agents(**)
@@ -119,14 +246,17 @@ module Legion
             publication = publish_gossip_message(peers)
             elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
             details = "action=publish_gossip round=#{@gossip_round} peers=#{peers.size} elapsed_ms=#{elapsed_ms}"
+            result = { success: true, peers_broadcast: peers.size, gossip_round: @gossip_round }
             if publication.is_a?(Hash) && publication[:reason] == :no_transport
               log.debug "#{details} status=skipped reason=no_transport"
+              result.merge(success: false, reason: :no_transport)
             elsif publication.is_a?(Hash) && publication[:accepted] == false
               log.warn "#{details} status=#{publication[:status]} accepted=false"
+              result.merge(success: false, reason: :publish_failed)
             else
               log.info "#{details} status=submitted"
+              result
             end
-            { success: true, peers_broadcast: peers.size, gossip_round: @gossip_round }
           rescue IOError, SystemCallError, Timeout::Error, Legion::Transport::EncryptionNotReady, Legion::Transport::PayloadTooLarge => e
             handle_exception(e, level: :warn, operation: :publish_gossip)
             { success: false, reason: :error }

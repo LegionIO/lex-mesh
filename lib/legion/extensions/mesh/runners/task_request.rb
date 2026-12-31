@@ -15,6 +15,60 @@ module Legion
           extend self
           include Legion::Extensions::Mesh::Runners::Mesh
 
+          # Standalone clients have no host DSL; discovery supplies it when hosted.
+          if Legion::Extensions.const_defined?(:Definitions, false)
+            extend Legion::Extensions::Definitions
+
+            definition :request_task,
+                       desc:    'Record a pending request for a live local route; it does not execute a fleet job.',
+                       inputs:  {
+                         from:          { type: :string, required: true },
+                         to:            { type: :string, required: true },
+                         task:          { type: :string, required: true },
+                         payload:       { type: :hash, required: true },
+                         timeout:       { type: :number, required: false },
+                         consent_level: { type: :symbol, required: false }
+                       },
+                       outputs: {
+                         success:        { type: :boolean },
+                         correlation_id: { type: :string },
+                         delegation_id:  { type: :string },
+                         target_agent:   { type: :string },
+                         reason:         { type: :symbol },
+                         requested:      { type: :string }
+                       }
+
+            definition :handle_task_reply,
+                       desc:    'Resolve a pending local task callback once.',
+                       inputs:  {
+                         correlation_id: { type: :string, required: true },
+                         result:         { type: :object, required: true }
+                       },
+                       outputs: {
+                         success:        { type: :boolean },
+                         resolved:       { type: :boolean },
+                         correlation_id: { type: :string },
+                         reason:         { type: :symbol }
+                       }
+
+            definition :pending_task_stats,
+                       desc:    'Report the local pending task request count.',
+                       inputs:  {},
+                       outputs: {
+                         success:       { type: :boolean },
+                         pending_count: { type: :integer }
+                       }
+
+            definition :expire_pending_tasks,
+                       desc:    'Discard expired local task requests.',
+                       inputs:  {},
+                       outputs: {
+                         success:       { type: :boolean },
+                         expired_count: { type: :integer },
+                         expired_ids:   { type: :array }
+                       }
+          end
+
           def request_task(from:, to:, task:, payload:, timeout: nil, consent_level: :execute, **)
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
             log.debug { "action=request_task from=#{from} to=#{to} timeout=#{timeout} consent=#{consent_level}" }
